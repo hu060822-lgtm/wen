@@ -210,7 +210,7 @@ function pageHome() {
       <div class="panel rules">
         <div class="panel-head"><h2 class="panel-title">評選辦法</h2></div>
         <div class="panel-body"><ol>
-          <li><b>參與人員：</b>全體現任社員或受邀之文學相關嘉賓。</li>
+          <li><b>參與人員：</b>全體現任社員或受邀之文學相關嘉賓。沒參加敗部復活的人也可以參加複審，但每一輪投票開放後就不能再加入，請在投票開始前加入。</li>
           <li><b>敗部復活評審會：</b>於複審正式開始前半小時舉行。具敗部復活資格之作品，經與會者投票表決，凡獲得與會者二分之一（1/2）以上票數之作品即成功復活，進入正式複審；未達門檻者立即淘汰。每位與會者可以投給任意多部作品，也可以都不投。</li>
           <li><b>複審點數制：</b>作品共 N 部時，最高分為 N、最低 1 分，每個分數只能給一次（例如 ${fw.length} 部作品就是 ${fw.length}、${fw.length - 1}……1 分各一次）。</li>
           <li><b>計分：</b>加總所有評審的分數，依總分排序。總分相同時，先比較拿到最高分的次數，再比較次高分的次數，依此類推；仍相同則並列。</li>
@@ -256,12 +256,26 @@ function emptyBox(title, text, action = '') {
   return `<div class="empty"><b>${esc(title)}</b><span class="hint">${esc(text)}</span>${action ? `<p style="margin-top:12px">${action}</p>` : ''}</div>`;
 }
 
+const JOIN_CLOSED = {
+  revival: ['敗部復活投票進行中，暫停加入', '投票開放後就不能加入。敗部復活結果公布後、複審投票開始前會重新開放加入，屆時可以參加複審。'],
+  final: ['複審投票進行中，已停止加入', '投票開放後就不能再加入評審。'],
+  final_result: ['投票已經結束', '可以到「開票結果」看開票。'],
+};
+
 function voteJoin() {
+  const closed = JOIN_CLOSED[S.phase];
+  if (closed) {
+    main.innerHTML = `<div class="stack" style="max-width:520px;margin:0 auto">
+      <section class="hero" style="grid-template-columns:1fr"><div><p class="eyebrow"><span class="dot pulse"></span>${esc(S.phaseLabel)}</p>
+      <h1 style="font-size:clamp(28px,5vw,40px)">加入評審</h1></div></section>
+      ${emptyBox(closed[0], closed[1], '<a class="btn btn-ghost" href="#/results">看開票結果</a>')}</div>`;
+    return;
+  }
   main.innerHTML = `<div class="stack" style="max-width:520px;margin:0 auto">
     <section class="hero" style="grid-template-columns:1fr">
       <div><p class="eyebrow"><span class="dot pulse"></span>${esc(S.phaseLabel)}</p>
       <h1 style="font-size:clamp(28px,5vw,40px)">加入評審</h1>
-      <p class="lead">輸入你在現場使用的名字。之後這台裝置會記住你，在投票截止前都可以修改選票。</p></div>
+      <p class="lead">輸入你在現場使用的名字。之後這台裝置會記住你，在投票截止前都可以修改選票。${S.phase === 'revival_result' ? '敗部復活已經結束，現在加入可以參加複審投票。' : ''}</p></div>
     </section>
     <form class="panel panel-body" id="joinForm" novalidate>
       <label class="label" for="name">名字</label>

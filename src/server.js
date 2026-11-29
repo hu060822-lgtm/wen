@@ -175,12 +175,20 @@ function requireAdmin(req) {
 
 const cleanTitle = (s) => String(s ?? '').replace(/[​\s]+/g, ' ').trim().slice(0, 80);
 
+const JOIN_CLOSED = {
+  revival: '敗部復活投票已經開始，現在不能加入。敗部復活結果公布後、複審投票開始前可以加入。',
+  final: '複審投票已經開始，現在不能加入評審。',
+  final_result: '投票已經結束，現在不能加入評審。',
+};
+
 // ---- 路由 ----
 const routes = {
   'GET /api/state': (req) => publicState(voterFrom(req)),
 
   'POST /api/join': async (req) => {
     const { name } = await readJson(req);
+    // 投票開放後就不能再加入；在兩輪投票之間（例如敗部復活結果公布時）可以中途加入，只參與複審。
+    if (JOIN_CLOSED[state.phase]) fail(409, JOIN_CLOSED[state.phase]);
     const n = String(name ?? '').trim().slice(0, 20);
     if (!n) fail(400, '請輸入名字');
     if (Object.values(state.voters).some((v) => v.name.toLowerCase() === n.toLowerCase())) {
