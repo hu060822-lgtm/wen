@@ -651,17 +651,11 @@ function revealPanel(a) {
 }
 
 function adminLogin() {
-  main.innerHTML = `<div style="max-width:420px;margin:40px auto">
-    <form class="panel" id="loginForm" novalidate>
-      <div class="panel-head"><h1 class="panel-title red">主持人後台</h1></div>
-      <div class="panel-body">
-        <label class="label" for="pw">管理密碼</label>
-        <input class="field" id="pw" type="password" autocomplete="current-password" required />
-        <p class="hint" style="margin-top:4px">密碼是部署時設定的 ADMIN_PASSWORD。</p>
-        <p class="err" id="pwErr" role="alert" style="margin-top:8px"></p>
-        <button class="btn btn-primary" style="margin-top:8px;width:100%">進入後台</button>
-      </div>
-    </form></div>`;
+  // 只有一個密碼欄，按 Enter 送出；不顯示任何文字，密碼錯誤時欄位閃紅框。
+  main.innerHTML = `<form id="loginForm" style="max-width:320px;margin:80px auto" novalidate>
+    <input class="field" id="pw" name="pw" type="password" aria-label="密碼" autocomplete="current-password" required autofocus style="text-align:center;font-size:16px;min-height:48px" />
+  </form>`;
+  document.getElementById('pw').focus();
   const f = document.getElementById('loginForm');
   f.addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -670,7 +664,7 @@ function adminLogin() {
       A = await api('/api/admin/login', { method: 'POST', admin: true });
       store.set(SS_ADMIN, adminKey, sessionStorage);
       f.pw.blur(); lastSig = ''; render(true);
-    } catch (err) { adminKey = null; document.getElementById('pwErr').textContent = err.message; }
+    } catch { adminKey = null; const pw = f.pw; pw.value = ''; pw.classList.remove('bad'); void pw.offsetWidth; pw.classList.add('bad'); pw.focus(); }
   });
 }
 
