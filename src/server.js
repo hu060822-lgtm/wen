@@ -38,11 +38,13 @@ function freshState() {
     voters: {},
     revival: { ballots: {} },
     final: { ballots: {} },
+    reveal: { revival: 0, final: 0 },
     log: [],
   };
 }
 
 let state = (await store.load()) ?? freshState();
+state.reveal ??= { revival: 0, final: 0 };
 console.log(`[store] ${store.kind}`);
 
 // ---- 寫入：一次一筆，依序存檔 ----
@@ -77,11 +79,22 @@ function publicState(voterId, isAdmin = false) {
     }));
   const rt = revivalTally(state);
   const showRevival = isAdmin || phaseAtLeast('revival_result');
-  const fw = finalWorks(state);
+  // 敗部復活逐部揭曉：結果公布階段只給已揭曉的作品
+  const revivalTotal = rt.rows.length;
+  const revivalShown = state.phase === 'revival_result' && !isAdmin ? Math.min(state.reveal.revival, revivalTotal) : revivalTotal;
+  const revivalRows = rt.rows.map((r, i) => (i < revivalShown ? { ...r, revealed: true } : { id: r.id, title: r.title, votes: null, revived: null, revealed: false }));
+  let fw = finalWorks(state);
+  if (state.phase === 'revival_result' && !isAdmin) {
+    const hidden = new Set(revivalRows.filter((r) => !r.revealed).map((r) => r.id));
+    fw = fw.filter((w) => !hidden.has(w.id));
+  }
   const showFinal = isAdmin || state.phase === 'final_result' || (state.phase === 'final' && state.settings.liveFinal);
-  const finalBallots = Object.entries(state.final.ballots)
-    .sort((a, b) => a[1].at.localeCompare(b[1].at))
-    .map(([id, b], i) => ({ label: voterLabel(id, i), scores: b.scores }));
+  const sorted = Object.entries(state.final.ballots).sort((a, b) => a[1].at.localeCompare(b[1].at));
+  const finalTotal = sorted.length;
+  // 複審逐張開票：開票階段只給主持人已開出的選票
+  const finalShown = state.phase === 'final_result' && !isAdmin ? Math.min(state.reveal.final, finalTotal) : finalTotal;
+  const shownBallots = sorted.slice(0, finalShown).map(([, b]) => b);
+  const finalBallots = sorted.slice(0, finalShown).map(([id, b], i) => ({ label: voterLabel(id, i), scores: b.scores }));
   const me = voterId && state.voters[voterId]
     ? {
       id: voterId, name: state.voters[voterId].name,
@@ -103,15 +116,19 @@ function publicState(voterId, isAdmin = false) {
       ballots: rt.ballots,
       attendees: rt.attendees,
       need: rt.need,
-      rows: showRevival ? rt.rows : null,
+      rows: showRevival ? revivalRows : null,
+      total: revivalTotal,
+      revealed: state.phase === 'revival_result' ? Math.min(state.reveal.revival, revivalTotal) : revivalTotal,
     },
     final: {
       works: fw,
-      ballots: finalBallots.length,
-      tally: showFinal ? finalTally(state) : null,
+      ballots: finalTotal,
+      tally: showFinal ? finalTally(state, shownBallots) : null,
       detail: showFinal ? finalBallots : null,
+      revealed: state.phase === 'final_result' ? Math.min(state.reveal.final, finalTotal) : finalTotal,
     },
     log: state.log.slice(0, 20),
+    reveal: isAdmin ? state.reveal : undefined,
     me,
   };
 }
@@ -211,6 +228,8 @@ const routes = {
     const before = finalWorks(state).map((w) => w.id).join();
     const prev = state.phase;
     state.phase = phase;
+    if (phase === 'revival_result' && prev !== phase) state.reveal.revival = 0;
+    if (phase === 'final_result' && prev !== phase) state.reveal.final = 0;
     const after = finalWorks(state).map((w) => w.id).join();
     let note = '';
     if (before !== after && Object.keys(state.final.ballots).length) {
@@ -218,6 +237,38 @@ const routes = {
       note = '（複審作品名單改變，已清除複審選票）';
     }
     await commit(`主持人將階段由「${PHASE_LABEL[prev]}」切換為「${PHASE_LABEL[phase]}」${note}`);
+    return publicState(null, true);
+  },
+
+  'POST /api/admin/reveal': async (req) => {
+    requireAdmin(req);
+    const { stage, action } = await readJson(req);
+    if (stage === 'revival') {
+      if (state.phase !== 'revival_result') fail(409, '請先切換到「敗部復活結果公布」');
+      const rows = revivalTally(state).rows;
+      const before = state.reveal.revival;
+      if (action === 'next') state.reveal.revival = Math.min(before + 1, rows.length);
+      else if (action === 'all') state.reveal.revival = rows.length;
+      else if (action === 'reset') state.reveal.revival = 0;
+      else fail(400, '未知的動作');
+      const r = rows[state.reveal.revival - 1];
+      const msg = action === 'reset' ? '主持人重新開始揭曉敗部復活結果'
+        : action === 'all' ? '敗部復活結果全部揭曉'
+          : r && state.reveal.revival !== before ? `敗部復活揭曉〈${r.title}〉：${r.votes} 票，${r.revived ? '復活' : '淘汰'}` : null;
+      await commit(msg);
+    } else if (stage === 'final') {
+      if (state.phase !== 'final_result') fail(409, '請先切換到「複審開票」');
+      const total = Object.keys(state.final.ballots).length;
+      const before = state.reveal.final;
+      if (action === 'next') state.reveal.final = Math.min(before + 1, total);
+      else if (action === 'all') state.reveal.final = total;
+      else if (action === 'reset') state.reveal.final = 0;
+      else fail(400, '未知的動作');
+      const msg = action === 'reset' ? '主持人重新開始複審開票'
+        : action === 'all' ? `複審 ${total} 張選票全部開出`
+          : state.reveal.final !== before ? `複審開出第 ${state.reveal.final} 張選票` : null;
+      await commit(msg);
+    } else fail(400, '未知的揭曉階段');
     return publicState(null, true);
   },
 
@@ -275,10 +326,12 @@ const routes = {
     const { scope } = await readJson(req);
     if (scope === 'final') {
       state.final.ballots = {};
+      state.reveal.final = 0;
       await commit('主持人清除了複審選票');
     } else if (scope === 'revival') {
       state.revival.ballots = {};
       state.final.ballots = {};
+      state.reveal = { revival: 0, final: 0 };
       await commit('主持人清除了敗部復活與複審選票');
     } else if (scope === 'all') {
       const keep = { title: state.title, works: state.works, version: state.version };
