@@ -4,6 +4,8 @@ services:
     name: wen-literary-award
     runtime: node
     plan: free
+    region: singapore
+    branch: main
     buildCommand: npm ci --omit=dev
     startCommand: npm start
     healthCheckPath: /healthz
@@ -19,3 +21,5 @@ services:
 databases:
   - name: wen-literary-award-db
     plan: free
+    region: singapore
+    postgresMajorVersion: "16"
