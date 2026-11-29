@@ -22,7 +22,6 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
 const q = (t) => `<span class="title-q">${esc(t)}</span>`;
 const hhmm = (iso) => new Date(iso).toLocaleTimeString('zh-TW', { hour: '2-digit', minute: '2-digit', hour12: false });
 const route = () => (location.hash.replace(/^#/, '') || '/').split('?')[0];
-const PLACE = ['第一名', '第二名', '第三名'];
 
 async function api(path, { method = 'GET', body, admin = false } = {}) {
   const headers = { 'content-type': 'application/json' };
@@ -157,7 +156,7 @@ function phaseBanner() {
     revival: ['敗部復活評審會進行中：請替你認為應該復活的作品投票', '#/vote', '前往投票 ›', 'blue'],
     revival_result: ['敗部復活結果已公布', '#/results', '看結果 ›', ''],
     final: ['複審點數制投票進行中', '#/vote', '前往投票 ›', 'blue'],
-    final_result: ['複審開票中！三部得獎作品即將揭曉', '#/results', '進入開票 ›', ''],
+    final_result: ['複審開票中！排名即將揭曉', '#/results', '進入開票 ›', ''],
   }[S.phase];
   if (!map) return '';
   return `<a class="banner ${map[3]}" href="${map[1]}"><span>${map[0]}</span><span>${map[2]}</span></a>`;
@@ -168,11 +167,11 @@ function pageHome() {
   const fw = S.final.works;
   const voters = S.voters.length;
   const headline = {
-    waiting: '哪三部作品，<br>會留到最後？',
+    waiting: '哪些作品，<br>會留到最後？',
     revival: '敗部復活，<br>誰能再上一次桌？',
     revival_result: '名單確定，<br>複審即將開始',
     final: '點數已在手上，<br>請慎重落筆',
-    final_result: '開票！<br>三部得獎作品揭曉',
+    final_result: '開票！<br>複審排名揭曉',
   }[S.phase];
   main.innerHTML = `<div class="stack">
     ${phaseBanner()}
@@ -180,7 +179,7 @@ function pageHome() {
       <div>
         <p class="eyebrow"><span class="dot pulse"></span>${esc(S.title)}</p>
         <h1>${headline}</h1>
-        <p class="lead">敗部復活評審會於複審正式開始前半小時舉行；複審自所有進入複審之作品中，以點數制選出三名得獎作品。整體討論與投票並行，強調公開閱讀與文本間的相互比較。</p>
+        <p class="lead">敗部復活評審會於複審正式開始前半小時舉行；複審自所有進入複審之作品中，以點數制評選。整體討論與投票並行，強調公開閱讀與文本間的相互比較。</p>
       </div>
       <div>${stepsHtml()}</div>
     </section>
@@ -214,7 +213,7 @@ function pageHome() {
           <li><b>參與人員：</b>全體現任社員或受邀之文學相關嘉賓。</li>
           <li><b>敗部復活評審會：</b>於複審正式開始前半小時舉行。具敗部復活資格之作品，經與會者投票表決，凡獲得與會者二分之一（1/2）以上票數之作品即成功復活，進入正式複審；未達門檻者立即淘汰。每位與會者可以投給任意多部作品，也可以都不投。</li>
           <li><b>複審點數制：</b>作品共 N 部時，最高分為 N、最低 1 分，每個分數只能給一次（例如 ${fw.length} 部作品就是 ${fw.length}、${fw.length - 1}……1 分各一次）。</li>
-          <li><b>計分：</b>加總所有評審的分數依總分排序，前三名為得獎作品。總分相同時，先比較拿到最高分的次數，再比較次高分的次數，依此類推；仍相同則並列。</li>
+          <li><b>計分：</b>加總所有評審的分數，依總分排序。總分相同時，先比較拿到最高分的次數，再比較次高分的次數，依此類推；仍相同則並列。</li>
         </ol></div>
       </div>
       <div class="panel">
@@ -449,7 +448,6 @@ function pageResults() {
           <span class="tot"><span class="tv">0</span><small>分</small></span></li>`).join('')}
       </ol>
     </section>
-    <section id="podium"></section>
     <section class="panel">
       <div class="panel-head"><h2 class="panel-title">開票明細</h2><span class="hint">每位評審給各作品的分數${S.settings.publicNames ? '' : '（評審匿名）'}</span></div>
       <div class="table-wrap"><table class="mx"><thead><tr><th>作品</th>${S.final.detail.map((b) => `<th>${esc(b.label)}</th>`).join('')}<th>總分</th></tr></thead>
@@ -461,7 +459,7 @@ function pageResults() {
     <section class="hero" style="grid-template-columns:1fr">
       <div><p class="eyebrow"><span class="dot pulse"></span>${esc(S.phaseLabel)}</p>
       <h1>開票結果</h1>
-      <p class="lead">複審加總所有評審的點數，依總分排序，前三名為得獎作品。</p></div>
+      <p class="lead">複審加總所有評審的點數，依總分排序。</p></div>
     </section>
     ${S.phase === 'final_result' || S.phase === 'final' ? '' : ''}
     ${finalHtml}
@@ -495,7 +493,7 @@ function drawBoard(instant = false) {
   rows.forEach((r, i) => {
     const li = board.querySelector(`li[data-id="${r.id}"]`);
     li.style.transform = `translateY(${i * 64}px)`;
-    li.className = k && r.rank <= 3 ? `p${r.rank}` : '';
+    li.className = k && r.rank === 1 ? 'p1' : '';
     li.querySelector('.rk').textContent = k ? r.rank : '–';
     li.querySelector('.tv').textContent = r.total;
     li.querySelector('.track i').style.width = `${(r.total / maxTotal) * 100}%`;
@@ -514,19 +512,6 @@ function drawBoard(instant = false) {
     flash.style.visibility = 'visible';
     document.getElementById('flashMsg').textContent = S.phase === 'final_result' ? `全部 ${detail.length} 張開票完畢！` : `目前已收到 ${detail.length} 張選票（投票中，結果可能變動）`;
   } else flash.style.visibility = 'hidden';
-  drawPodium(finished && S.phase === 'final_result');
-}
-
-function drawPodium(show) {
-  const el = document.getElementById('podium');
-  if (!el) return;
-  if (!show || !S.final.tally.rows.length) { el.innerHTML = ''; return; }
-  const rows = S.final.tally.rows;
-  const winners = rows.filter((r) => r.rank <= 3);
-  const tieNote = rows.some((r) => r.tiebreak && r.rank <= 4) ? '<p class="hint" style="margin-top:8px">部分作品總分相同，已依「拿到最高分的次數」依序比較決定名次。</p>' : '';
-  const cut = rows.filter((r) => r.rank <= 3).length > 3 ? '<p class="hint" style="margin-top:8px">名次並列，得獎作品超過三部，請由評審會討論決定。</p>' : '';
-  el.innerHTML = `<div class="panel"><div class="panel-head"><h2 class="panel-title gold">得獎作品</h2></div>
-    <div class="panel-body"><div class="podium">${winners.map((r) => `<div class="pod p${r.rank}"><p class="place">${PLACE[r.rank - 1]}${r.tied ? '（並列）' : ''}</p><p class="tt">${q(r.title)}</p><p class="pts">${r.total}<small class="muted small"> 分</small></p></div>`).join('')}</div>${tieNote}${cut}</div></div>`;
 }
 
 // ---------- 主持人後台 ----------
