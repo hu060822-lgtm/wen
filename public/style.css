@@ -273,3 +273,13 @@ textarea.field { min-height: 220px; line-height: 1.7; resize: vertical; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .001ms !important; animation-iteration-count: 1 !important; transition-duration: .001ms !important; }
 }
+
+/* ---- 逐部揭曉 ---- */
+.rv li.pending { opacity: .55; }
+.rv li.latest { background: rgba(230,184,76,.08); box-shadow: inset 3px 0 0 var(--gold); animation: rise .5s var(--ease) both; }
+.rv li.latest:not(.yes) { background: rgba(255,59,78,.07); box-shadow: inset 3px 0 0 var(--signal); }
+.reveal { display: grid; gap: 12px; }
+@media (min-width: 720px) { .reveal { grid-template-columns: minmax(0,1fr) auto; align-items: center; } }
+.reveal .big { min-height: 56px; font-size: 16px; padding: 0 24px; }
+.reveal .next { font-size: 13px; color: var(--text-3); }
+kbd { font-family: var(--display); border: 1px solid var(--rule-strong); border-bottom-width: 2px; border-radius: 4px; padding: 0 5px; font-size: 12px; color: var(--text-2); }
