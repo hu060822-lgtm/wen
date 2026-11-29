@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="zh-Hant-TW">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#060B16" />
+  <meta name="description" content="第七屆模擬文學獎複審：敗部復活表決與點數制複審投票、即時開票。" />
+  <link rel="icon" href="favicon.svg" type="image/svg+xml" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700;800&family=Noto+Sans+TC:wght@400;500;700;900&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="style.css" />
+  <title>模擬文學獎・複審開票</title>
+</head>
+<body>
+  <header class="top">
+    <div class="ticker">
+      <div class="live"><span class="dot pulse" id="liveDot"></span>LIVE</div>
+      <div class="ticker-track" aria-label="最新消息跑馬燈"><div class="ticker-run" id="ticker"></div></div>
+      <div class="conn" id="conn"><span class="dot"></span><span id="connText">連線中</span></div>
+    </div>
+    <div class="bar">
+      <a class="brand" href="#/" aria-label="回到總覽"><b>LITERARY AWARD <span class="long">WATCH</span></b><span>VOL.7</span></a>
+      <nav class="nav" aria-label="主選單">
+        <a href="#/" data-route="/">總覽</a>
+        <a href="#/vote" data-route="/vote">我要投票</a>
+        <a href="#/results" data-route="/results">開票結果</a>
+      </nav>
+      <a class="me-chip" id="meChip" href="#/vote" hidden></a>
+    </div>
+  </header>
+  <main id="main" tabindex="-1"></main>
+  <footer>
+    <div class="in">
+      <p>模擬文學獎複審投票。敗部復活達與會者二分之一票數即復活；複審採點數制，加總排序選出三名得獎作品。</p>
+      <p><a href="#/admin">主持人後台</a></p>
+    </div>
+  </footer>
+  <script src="config.js"></script>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

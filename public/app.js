@@ -1,0 +1,698 @@
+// 模擬文學獎・複審投票前端（無框架、無建置步驟）
+const API = window.API_BASE || '';
+const main = document.getElementById('main');
+const LS_VOTER = 'wen.voterToken';
+const SS_ADMIN = 'wen.adminKey';
+
+const store = {
+  get(k, s = localStorage) { try { return s.getItem(k); } catch { return null; } },
+  set(k, v, s = localStorage) { try { v == null ? s.removeItem(k) : s.setItem(k, v); } catch { /* 無痕模式 */ } },
+};
+
+let S = null;            // 公開狀態
+let A = null;            // 管理員狀態
+let token = store.get(LS_VOTER);
+let adminKey = store.get(SS_ADMIN, sessionStorage);
+let lastSig = '';
+let pendingRender = false;
+const draft = { revival: null, final: null, finalKey: '' };
+
+// ---------- 工具 ----------
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const q = (t) => `<span class="title-q">${esc(t)}</span>`;
+const hhmm = (iso) => new Date(iso).toLocaleTimeString('zh-TW', { hour: '2-digit', minute: '2-digit', hour12: false });
+const route = () => (location.hash.replace(/^#/, '') || '/').split('?')[0];
+const PLACE = ['第一名', '第二名', '第三名'];
+
+async function api(path, { method = 'GET', body, admin = false } = {}) {
+  const headers = { 'content-type': 'application/json' };
+  if (token) headers['x-voter-token'] = token;
+  if (admin) headers['x-admin-key'] = adminKey ?? '';
+  let res;
+  try {
+    res = await fetch(API + path, { method, headers, body: body ? JSON.stringify(body) : undefined });
+  } catch {
+    throw new Error('連不上伺服器。請確認網路後再試一次（免費主機閒置後第一次開啟約需 30 秒喚醒）。');
+  }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw Object.assign(new Error(data.error || `發生錯誤（${res.status}），請再試一次`), { status: res.status });
+  return data;
+}
+
+function toast(msg, bad = false) {
+  document.querySelector('.toast')?.remove();
+  const el = document.createElement('div');
+  el.className = `toast${bad ? ' bad' : ''}`;
+  el.setAttribute('role', 'status');
+  el.textContent = msg;
+  document.body.append(el);
+  setTimeout(() => el.remove(), 3200);
+}
+
+function confirmDialog({ title, body, ok = '確認', danger = false }) {
+  return new Promise((resolve) => {
+    const prev = document.activeElement;
+    const bg = document.createElement('div');
+    bg.className = 'modal-bg';
+    bg.innerHTML = `<div class="panel modal" role="dialog" aria-modal="true" aria-label="${esc(title)}">
+      <div class="panel-head"><h2 class="panel-title ${danger ? 'red' : ''}">${esc(title)}</h2></div>
+      <div class="panel-body"><p>${body}</p>
+        <div class="row" style="justify-content:flex-end;margin-top:16px">
+          <button class="btn btn-ghost" data-v="0">取消</button>
+          <button class="btn ${danger ? 'btn-danger' : 'btn-primary'}" data-v="1">${esc(ok)}</button>
+        </div></div></div>`;
+    const done = (v) => { bg.remove(); document.removeEventListener('keydown', onKey); prev?.focus?.(); resolve(v); };
+    const onKey = (e) => { if (e.key === 'Escape') done(false); };
+    bg.addEventListener('click', (e) => { if (e.target === bg) done(false); const b = e.target.closest('[data-v]'); if (b) done(b.dataset.v === '1'); });
+    document.addEventListener('keydown', onKey);
+    document.body.append(bg);
+    bg.querySelector('[data-v="1"]').focus();
+  });
+}
+
+// ---------- 資料同步 ----------
+async function refresh() {
+  try {
+    S = await api('/api/state');
+    if (token && !S.me) { token = null; store.set(LS_VOTER, null); } // 已被主持人移除
+    if (route() === '/admin' && adminKey) {
+      try { A = await api('/api/admin/state', { admin: true }); } catch (e) { if (e.status === 401) { adminKey = null; A = null; store.set(SS_ADMIN, null, sessionStorage); } }
+    }
+    render();
+  } catch (e) {
+    if (!S) main.innerHTML = `<div class="panel panel-body" role="alert"><p class="err">資料載入失敗</p><p class="muted small" style="margin:8px 0 12px">${esc(e.message)}</p><button class="btn btn-ghost" onclick="location.reload()">重新載入</button></div>`;
+  }
+}
+
+let refreshTimer = 0;
+function scheduleRefresh() { clearTimeout(refreshTimer); refreshTimer = setTimeout(refresh, 120); }
+
+function connect() {
+  const conn = document.getElementById('conn');
+  const text = document.getElementById('connText');
+  let es;
+  const open = () => {
+    es = new EventSource(API + '/api/stream');
+    es.addEventListener('update', (e) => { if (!S || Number(e.data) !== S.version) scheduleRefresh(); });
+    es.onopen = () => { conn.classList.add('on'); text.textContent = '即時同步中'; };
+    es.onerror = () => { conn.classList.remove('on'); text.textContent = '重新連線中'; };
+  };
+  open();
+  // 後備：每 20 秒確認一次，避免 SSE 被代理切斷時漏掉更新
+  setInterval(() => { if (!document.hidden) refresh(); }, 20000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
+}
+
+// ---------- 版面 ----------
+function renderChrome() {
+  const r = route();
+  document.querySelectorAll('.nav a').forEach((a) => {
+    const on = a.dataset.route === r;
+    a.classList.toggle('active', on);
+    if (on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
+  });
+  const chip = document.getElementById('meChip');
+  if (S?.me) { chip.hidden = false; chip.textContent = S.me.name; } else chip.hidden = true;
+  const items = [S.title, `目前階段：${S.phaseLabel}`, ...S.log.slice(0, 8).map((l) => `${hhmm(l.at)} ${l.message}`), 'LITERARY AWARD VOL.7', '公開閱讀・文本互讀・點數制評選'];
+  const run = items.map((t) => `<span class="ticker-item">${esc(t)}</span>`).join('');
+  const tk = document.getElementById('ticker');
+  const html = `<div style="display:flex">${run}</div><div style="display:flex" aria-hidden="true">${run}</div>`;
+  if (tk.dataset.html !== html) { tk.innerHTML = html; tk.dataset.html = html; }
+}
+
+function pageSig() {
+  const r = route();
+  if (r === '/results') return JSON.stringify([r, S.phase, S.revival, S.final, S.settings]);
+  if (r === '/admin') return JSON.stringify([r, adminKey ? A?.version : 'login']);
+  return JSON.stringify([r, S.version]);
+}
+
+function render(force = false) {
+  if (!S) return;
+  renderChrome();
+  const active = document.activeElement;
+  if (!force && active && main.contains(active) && /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName)) { pendingRender = true; return; }
+  const sig = pageSig();
+  if (!force && sig === lastSig) return;
+  lastSig = sig;
+  pendingRender = false;
+  const r = route();
+  const page = { '/': pageHome, '/vote': pageVote, '/results': pageResults, '/admin': pageAdmin }[r] ?? pageHome;
+  page();
+  document.title = `${{ '/vote': '我要投票', '/results': '開票結果', '/admin': '主持人後台' }[r] ?? S.title}・模擬文學獎`;
+}
+main.addEventListener('focusout', () => setTimeout(() => { if (pendingRender && !main.contains(document.activeElement)) render(); }, 0));
+
+// ---------- 總覽 ----------
+function phaseIndex(p = S.phase) { return S.phases.findIndex((x) => x.id === p); }
+
+function stepsHtml() {
+  const cur = phaseIndex();
+  return `<div class="steps" aria-label="流程進度">${S.phases.map((p, i) => `
+    <div class="step ${i < cur ? 'done' : i === cur ? 'now' : ''}" ${i === cur ? 'aria-current="step"' : ''}><span class="n">0${i + 1}</span>${esc(p.label)}</div>`).join('')}</div>`;
+}
+
+function phaseBanner() {
+  const map = {
+    revival: ['敗部復活評審會進行中：請替你認為應該復活的作品投票', '#/vote', '前往投票 ›', 'blue'],
+    revival_result: ['敗部復活結果已公布', '#/results', '看結果 ›', ''],
+    final: ['複審點數制投票進行中', '#/vote', '前往投票 ›', 'blue'],
+    final_result: ['複審開票中！三部得獎作品即將揭曉', '#/results', '進入開票 ›', ''],
+  }[S.phase];
+  if (!map) return '';
+  return `<a class="banner ${map[3]}" href="${map[1]}"><span>${map[0]}</span><span>${map[2]}</span></a>`;
+}
+
+function pageHome() {
+  const revivedRows = S.revival.rows;
+  const fw = S.final.works;
+  const voters = S.voters.length;
+  const headline = {
+    waiting: '哪三部作品，<br>會留到最後？',
+    revival: '敗部復活，<br>誰能再上一次桌？',
+    revival_result: '名單確定，<br>複審即將開始',
+    final: '點數已在手上，<br>請慎重落筆',
+    final_result: '開票！<br>三部得獎作品揭曉',
+  }[S.phase];
+  main.innerHTML = `<div class="stack">
+    ${phaseBanner()}
+    <section class="hero">
+      <div>
+        <p class="eyebrow"><span class="dot pulse"></span>${esc(S.title)}</p>
+        <h1>${headline}</h1>
+        <p class="lead">敗部復活評審會於複審正式開始前半小時舉行；複審自所有進入複審之作品中，以點數制選出三名得獎作品。整體討論與投票並行，強調公開閱讀與文本間的相互比較。</p>
+      </div>
+      <div>${stepsHtml()}</div>
+    </section>
+
+    <section class="kpis" aria-label="概況">
+      <div class="kpi"><p class="k">評審人數</p><p class="v">${voters}</p><p class="s">全體現任社員或受邀嘉賓</p></div>
+      <div class="kpi"><p class="k">敗部復活已投</p><p class="v">${S.revival.ballots}</p><p class="s">與會 ${S.revival.attendees} 人・需 ${S.revival.need} 票復活</p></div>
+      <div class="kpi"><p class="k">複審作品</p><p class="v">${fw.length}<small> 部</small></p><p class="s">${fw.some((w) => w.revived) ? `含復活 ${fw.filter((w) => w.revived).length} 部・` : ''}最高 ${fw.length} 分、最低 1 分</p></div>
+      <div class="kpi"><p class="k">複審已投</p><p class="v">${S.final.ballots}<small> / ${voters}</small></p><p class="s">${S.phase === 'final' ? '投票進行中' : S.phase === 'final_result' ? '已截止開票' : '尚未開始'}</p></div>
+    </section>
+
+    <section class="grid g-2">
+      <div class="panel">
+        <div class="panel-head"><h2 class="panel-title">複審作品</h2><span class="hint">${fw.length} 部</span></div>
+        <ul class="works">${fw.map((w, i) => `<li><span class="idx">${i + 1}</span><span class="t">${q(w.title)}</span>${w.revived ? '<span class="chip chip-gold">敗部復活</span>' : '<span class="chip chip-dim">進入複審</span>'}</li>`).join('')}</ul>
+      </div>
+      <div class="panel">
+        <div class="panel-head"><h2 class="panel-title gold">敗部復活作品</h2><span class="hint">${S.works.revival.length} 部・達與會者二分之一票數即復活</span></div>
+        <ul class="works">${S.works.revival.map((w, i) => {
+          const r = revivedRows?.find((x) => x.id === w.id);
+          const chip = !r ? '<span class="chip chip-dim">待表決</span>' : r.revived ? `<span class="chip chip-gold">復活・${r.votes} 票</span>` : `<span class="chip chip-red">淘汰・${r.votes} 票</span>`;
+          return `<li><span class="idx">${i + 1}</span><span class="t">${q(w.title)}</span>${chip}</li>`;
+        }).join('')}</ul>
+      </div>
+    </section>
+
+    <section class="grid g-main">
+      <div class="panel rules">
+        <div class="panel-head"><h2 class="panel-title">評選辦法</h2></div>
+        <div class="panel-body"><ol>
+          <li><b>參與人員：</b>全體現任社員或受邀之文學相關嘉賓。</li>
+          <li><b>敗部復活評審會：</b>於複審正式開始前半小時舉行。具敗部復活資格之作品，經與會者投票表決，凡獲得與會者二分之一（1/2）以上票數之作品即成功復活，進入正式複審；未達門檻者立即淘汰。每位與會者可以投給任意多部作品，也可以都不投。</li>
+          <li><b>複審點數制：</b>作品共 N 部時，最高分為 N、最低 1 分，每個分數只能給一次（例如 ${fw.length} 部作品就是 ${fw.length}、${fw.length - 1}……1 分各一次）。</li>
+          <li><b>計分：</b>加總所有評審的分數依總分排序，前三名為得獎作品。總分相同時，先比較拿到最高分的次數，再比較次高分的次數，依此類推；仍相同則並列。</li>
+        </ol></div>
+      </div>
+      <div class="panel">
+        <div class="panel-head"><h2 class="panel-title">評審名單</h2><span class="hint"><span class="mark r" style="display:inline-block"></span> 復活票　<span class="mark f" style="display:inline-block"></span> 複審票</span></div>
+        <div class="panel-body">${voters ? `<div class="voters">${S.voters.map((v) => `<span class="voter"><span class="marks"><i class="mark ${v.revivalVoted ? 'r' : ''}"></i><i class="mark ${v.finalVoted ? 'f' : ''}"></i></span>${esc(v.name)}</span>`).join('')}</div>`
+          : `<div class="empty"><b>還沒有評審加入</b><span class="hint">到「我要投票」輸入名字就能加入。</span><p style="margin-top:12px"><a class="btn btn-primary" href="#/vote">加入評審</a></p></div>`}</div>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head"><h2 class="panel-title red">最新動態</h2></div>
+      <div class="panel-body">${S.log.length ? `<ul class="feed">${S.log.map((l) => `<li><time>${hhmm(l.at)}</time><span>${esc(l.message)}</span></li>`).join('')}</ul>` : '<p class="hint">還沒有任何動態。</p>'}</div>
+    </section>
+  </div>`;
+}
+
+// ---------- 投票 ----------
+function pageVote() {
+  if (!S.me) return voteJoin();
+  const me = S.me;
+  const status = `<span class="chip ${me.revival ? 'chip-gold' : 'chip-dim'}">敗部復活${me.revival ? '已投' : '未投'}</span> <span class="chip ${me.final ? 'chip-blue' : 'chip-dim'}">複審${me.final ? '已投' : '未投'}</span>`;
+  let body = '';
+  if (S.phase === 'waiting') body = emptyBox('投票尚未開始', '主持人開放敗部復活投票後，這裡會自動出現選票，不用重新整理。');
+  else if (S.phase === 'revival') body = revivalBallot();
+  else if (S.phase === 'revival_result') body = emptyBox('敗部復活投票已截止', '結果已公布，請等待主持人開放複審投票。', '<a class="btn btn-ghost" href="#/results">看敗部復活結果</a>');
+  else if (S.phase === 'final') body = finalBallot();
+  else body = emptyBox('複審投票已截止', '開票中！', '<a class="btn btn-gold" href="#/results">進入開票</a>');
+  main.innerHTML = `<div class="stack">
+    <section class="hero" style="grid-template-columns:1fr">
+      <div><p class="eyebrow"><span class="dot pulse"></span>${esc(S.phaseLabel)}</p>
+      <h1 style="font-size:clamp(28px,5vw,40px)">${esc(me.name)}，你好</h1>
+      <p class="lead">${status}</p></div>
+    </section>
+    ${body}
+  </div>`;
+  bindVote();
+}
+
+function emptyBox(title, text, action = '') {
+  return `<div class="empty"><b>${esc(title)}</b><span class="hint">${esc(text)}</span>${action ? `<p style="margin-top:12px">${action}</p>` : ''}</div>`;
+}
+
+function voteJoin() {
+  main.innerHTML = `<div class="stack" style="max-width:520px;margin:0 auto">
+    <section class="hero" style="grid-template-columns:1fr">
+      <div><p class="eyebrow"><span class="dot pulse"></span>${esc(S.phaseLabel)}</p>
+      <h1 style="font-size:clamp(28px,5vw,40px)">加入評審</h1>
+      <p class="lead">輸入你在現場使用的名字。之後這台裝置會記住你，在投票截止前都可以修改選票。</p></div>
+    </section>
+    <form class="panel panel-body" id="joinForm" novalidate>
+      <label class="label" for="name">名字</label>
+      <input class="field" id="name" name="name" maxlength="20" autocomplete="nickname" required />
+      <p class="err" id="joinErr" role="alert" style="margin-top:8px"></p>
+      <button class="btn btn-primary" style="margin-top:8px;width:100%">加入評審</button>
+    </form>
+  </div>`;
+  const form = document.getElementById('joinForm');
+  const input = form.name;
+  input.addEventListener('input', () => { document.getElementById('joinErr').textContent = ''; });
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const name = input.value.trim();
+    if (!name) { document.getElementById('joinErr').textContent = '請輸入名字'; input.focus(); return; }
+    const btn = form.querySelector('button');
+    btn.disabled = true; btn.textContent = '加入中…';
+    try {
+      const r = await api('/api/join', { method: 'POST', body: { name } });
+      token = r.token; store.set(LS_VOTER, token);
+      S = r.state; input.blur(); render(true);
+      toast(`歡迎，${S.me.name}`);
+    } catch (err) {
+      document.getElementById('joinErr').textContent = err.message;
+      btn.disabled = false; btn.textContent = '加入評審';
+    }
+  });
+}
+
+// 敗部復活選票
+function revivalBallot() {
+  const saved = S.me.revival;
+  if (!draft.revival) draft.revival = new Set(saved ?? []);
+  const changed = !saved || saved.length !== draft.revival.size || saved.some((id) => !draft.revival.has(id));
+  return `<section class="panel">
+    <div class="panel-head"><h2 class="panel-title gold">敗部復活選票</h2><span class="hint">可複選，也可以都不選。需 ${S.revival.need} 票以上復活（以目前與會 ${S.revival.attendees} 人計）</span></div>
+    <div class="panel-body">
+      <div class="pick" role="group" aria-label="勾選應該復活的作品">
+        ${S.works.revival.map((w) => `<button type="button" data-rv="${w.id}" aria-pressed="${draft.revival.has(w.id)}"><span class="box" aria-hidden="true">${draft.revival.has(w.id) ? '✓' : ''}</span><span class="t">${q(w.title)}</span></button>`).join('')}
+      </div>
+      <div class="sticky-submit">
+        <span><b class="num" style="font-size:22px">${draft.revival.size}</b> <span class="muted">/ ${S.works.revival.length} 部支持復活</span>
+          ${saved ? (changed ? ' <span class="chip chip-red">有未送出的修改</span>' : ' <span class="chip chip-ok">已送出・截止前可修改</span>') : ''}</span>
+        <button class="btn btn-gold" id="submitRevival" ${saved && !changed ? 'disabled' : ''}>${saved ? '更新選票' : '送出選票'}</button>
+      </div>
+    </div>
+  </section>`;
+}
+
+// 複審選票
+function finalBallot() {
+  const works = S.final.works;
+  const n = works.length;
+  const key = works.map((w) => w.id).join();
+  if (!draft.final || draft.finalKey !== key) { draft.final = { ...(S.me.final ?? {}) }; draft.finalKey = key; }
+  const used = new Map(Object.entries(draft.final).map(([id, s]) => [s, id]));
+  const done = Object.keys(draft.final).length;
+  const saved = S.me.final;
+  const changed = !saved || works.some((w) => saved[w.id] !== draft.final[w.id]);
+  const scoreBtns = (w) => Array.from({ length: n }, (_, i) => n - i).map((s) => {
+    const mine = draft.final[w.id] === s;
+    const other = !mine && used.has(s);
+    return `<button type="button" data-w="${w.id}" data-s="${s}" aria-pressed="${mine}" class="${other ? 'used' : ''}" aria-label="給〈${esc(w.title)}〉${s} 分${other ? '（已給其他作品，點選會互換）' : ''}">${s}</button>`;
+  }).join('');
+  return `<section class="panel">
+    <div class="panel-head"><h2 class="panel-title">複審點數制選票</h2><span class="hint">共 ${n} 部：最高 ${n} 分、最低 1 分，每個分數只能用一次。點已被使用的分數會與該作品互換。</span></div>
+    <div>
+      ${works.map((w) => `<div class="score-row">
+        <div class="t"><span class="got ${draft.final[w.id] ? '' : 'empty'}" aria-hidden="true">${draft.final[w.id] ?? '–'}</span>${q(w.title)}${w.revived ? '<span class="chip chip-gold">敗部復活</span>' : ''}</div>
+        <div class="scores" role="group" aria-label="〈${esc(w.title)}〉的分數">${scoreBtns(w)}</div>
+      </div>`).join('')}
+    </div>
+    <div class="panel-body" style="padding-top:0">
+      <div class="sticky-submit">
+        <span><b class="num" style="font-size:22px">${done}</b> <span class="muted">/ ${n} 部已評分</span>
+          ${saved ? (changed ? ' <span class="chip chip-red">有未送出的修改</span>' : ' <span class="chip chip-ok">已送出・截止前可修改</span>') : ''}</span>
+        <span class="row">
+          <button class="btn btn-ghost btn-sm" id="clearFinal" ${done ? '' : 'disabled'}>全部清除</button>
+          <button class="btn btn-primary" id="submitFinal" ${done === n && changed ? '' : 'disabled'}>${saved ? '更新選票' : done === n ? '送出選票' : `還差 ${n - done} 部`}</button>
+        </span>
+      </div>
+    </div>
+  </section>`;
+}
+
+function rerenderVote(focusSel) {
+  lastSig = '';
+  render(true);
+  if (focusSel) main.querySelector(focusSel)?.focus();
+}
+
+function bindVote() {
+  main.querySelectorAll('[data-rv]').forEach((b) => b.addEventListener('click', () => {
+    const id = b.dataset.rv;
+    draft.revival.has(id) ? draft.revival.delete(id) : draft.revival.add(id);
+    rerenderVote(`[data-rv="${id}"]`);
+  }));
+  main.querySelector('#submitRevival')?.addEventListener('click', async (e) => {
+    e.target.disabled = true;
+    try {
+      S = await api('/api/revival', { method: 'POST', body: { ids: [...draft.revival] } });
+      rerenderVote(); toast('敗部復活選票已送出');
+    } catch (err) { toast(err.message, true); e.target.disabled = false; }
+  });
+  main.querySelectorAll('[data-s]').forEach((b) => b.addEventListener('click', () => {
+    const w = b.dataset.w; const s = Number(b.dataset.s);
+    const d = draft.final;
+    if (d[w] === s) delete d[w];
+    else {
+      const other = Object.keys(d).find((k) => d[k] === s);
+      if (other) { if (d[w]) d[other] = d[w]; else delete d[other]; }
+      d[w] = s;
+    }
+    rerenderVote(`[data-w="${w}"][data-s="${s}"]`);
+  }));
+  main.querySelector('#clearFinal')?.addEventListener('click', () => { draft.final = {}; rerenderVote(); });
+  main.querySelector('#submitFinal')?.addEventListener('click', async (e) => {
+    e.target.disabled = true;
+    try {
+      S = await api('/api/final', { method: 'POST', body: { scores: draft.final } });
+      rerenderVote(); toast('複審選票已送出');
+    } catch (err) { toast(err.message, true); e.target.disabled = false; }
+  });
+}
+
+// ---------- 開票 ----------
+const replay = { key: '', step: 0, timer: 0, done: false };
+
+function tallyPartial(works, ballots) {
+  const n = works.length;
+  const rows = works.map((w) => {
+    const counts = Array(n + 1).fill(0);
+    let total = 0;
+    for (const b of ballots) { const s = b.scores[w.id]; if (s) { total += s; counts[s]++; } }
+    return { id: w.id, title: w.title, revived: w.revived, total, counts };
+  });
+  const cmp = (a, b) => {
+    if (b.total !== a.total) return b.total - a.total;
+    for (let s = n; s >= 1; s--) if (b.counts[s] !== a.counts[s]) return b.counts[s] - a.counts[s];
+    return 0;
+  };
+  rows.sort((a, b) => cmp(a, b) || a.title.localeCompare(b.title, 'zh-Hant'));
+  let rank = 0;
+  rows.forEach((r, i) => { if (i === 0 || cmp(rows[i - 1], r) !== 0) rank = i + 1; r.rank = rank; r.tied = rows.filter((x) => cmp(x, r) === 0).length > 1; });
+  return rows;
+}
+
+function revivalResultHtml() {
+  const rv = S.revival;
+  if (!rv.rows) {
+    return `<section class="panel"><div class="panel-head"><h2 class="panel-title gold">敗部復活結果</h2></div><div class="panel-body">${emptyBox(S.phase === 'revival' ? '敗部復活投票進行中' : '敗部復活尚未開始', `目前已有 ${rv.ballots} 人投票，截止後公布結果。`)}</div></section>`;
+  }
+  const max = Math.max(rv.attendees, 1);
+  const revived = rv.rows.filter((r) => r.revived);
+  return `<section class="panel">
+    <div class="panel-head"><h2 class="panel-title gold">敗部復活結果</h2><span class="hint">與會 ${rv.attendees} 人・門檻 ${rv.need} 票（紅線）・復活 ${revived.length} 部</span></div>
+    <ul class="rv">${[...rv.rows].sort((a, b) => b.votes - a.votes).map((r) => `
+      <li class="${r.revived ? 'yes' : ''}"><span><b>${q(r.title)}</b> ${r.revived ? '<span class="chip chip-gold">復活</span>' : '<span class="chip chip-red">淘汰</span>'}</span><span class="v">${r.votes}<small class="muted small"> 票</small></span>
+      <span class="tr"><i style="width:${(r.votes / max) * 100}%"></i><span class="line" style="left:calc(${(rv.need / max) * 100}% - 1px)" title="門檻 ${rv.need} 票"></span></span></li>`).join('')}
+    </ul>
+  </section>`;
+}
+
+function pageResults() {
+  clearTimeout(replay.timer);
+  const t = S.final.tally;
+  let finalHtml;
+  if (!t) {
+    finalHtml = `<section class="panel"><div class="panel-head"><h2 class="panel-title">複審開票</h2></div><div class="panel-body">${emptyBox(S.phase === 'final' ? '複審投票進行中' : '複審尚未開始', S.phase === 'final' ? `已收到 ${S.final.ballots} / ${S.voters.length} 張選票。主持人截止投票後立即開票。` : `複審作品共 ${S.final.works.length} 部。`)}</div></section>`;
+  } else {
+    const live = S.phase === 'final';
+    const key = JSON.stringify([S.phase, S.final.detail]);
+    if (replay.key !== key) { replay.key = key; replay.step = live ? S.final.detail.length : 0; replay.done = live; }
+    finalHtml = `<section class="panel">
+      <div class="panel-head"><h2 class="panel-title red">${live ? '複審即時計分' : '複審開票'}</h2>
+        <span class="row">${live ? '<span class="chip chip-red">投票中・即時</span>' : `<button class="btn btn-ghost btn-sm" id="skip">直接看結果</button><button class="btn btn-ghost btn-sm" id="again">重新開票</button>`}</span></div>
+      <div class="panel-body" style="padding-bottom:8px">
+        <div class="progress"><span class="small muted">已開</span><b class="num" style="font-size:22px" id="pc">0</b><span class="small muted">/ ${t.ballots} 張</span><div class="track"><i id="pbar" style="width:0"></i></div></div>
+        <div class="flash" id="flash" style="margin-top:12px;visibility:hidden"><span class="tag"><span class="dot pulse"></span>開票</span><span class="msg" id="flashMsg"></span></div>
+      </div>
+      <ol class="board" id="board" style="height:${t.rows.length * 64}px">${t.rows.map((r) => `
+        <li data-id="${r.id}"><span class="rk">–</span>
+          <span class="name"><b>${q(r.title)} ${r.revived ? '<span class="chip chip-gold">復活</span>' : ''}<span class="tiechip"></span></b><span class="track"><i style="width:0"></i></span></span>
+          <span class="tot"><span class="tv">0</span><small>分</small></span></li>`).join('')}
+      </ol>
+    </section>
+    <section id="podium"></section>
+    <section class="panel">
+      <div class="panel-head"><h2 class="panel-title">開票明細</h2><span class="hint">每位評審給各作品的分數${S.settings.publicNames ? '' : '（評審匿名）'}</span></div>
+      <div class="table-wrap"><table class="mx"><thead><tr><th>作品</th>${S.final.detail.map((b) => `<th>${esc(b.label)}</th>`).join('')}<th>總分</th></tr></thead>
+        <tbody>${t.rows.map((r) => `<tr><td>${q(r.title)}</td>${S.final.detail.map((b) => `<td class="n ${b.scores[r.id] === t.works ? 'hi' : ''}">${b.scores[r.id] ?? ''}</td>`).join('')}<td class="n"><b>${r.total}</b></td></tr>`).join('')}</tbody>
+      </table></div>
+    </section>`;
+  }
+  main.innerHTML = `<div class="stack">
+    <section class="hero" style="grid-template-columns:1fr">
+      <div><p class="eyebrow"><span class="dot pulse"></span>${esc(S.phaseLabel)}</p>
+      <h1>開票結果</h1>
+      <p class="lead">複審加總所有評審的點數，依總分排序，前三名為得獎作品。</p></div>
+    </section>
+    ${S.phase === 'final_result' || S.phase === 'final' ? '' : ''}
+    ${finalHtml}
+    ${revivalResultHtml()}
+  </div>`;
+  if (t) {
+    main.querySelector('#skip')?.addEventListener('click', () => { clearTimeout(replay.timer); replay.step = S.final.detail.length; drawBoard(); });
+    main.querySelector('#again')?.addEventListener('click', () => { clearTimeout(replay.timer); replay.step = 0; replay.done = false; drawBoard(); tick(); });
+    drawBoard(true);
+    if (replay.step < S.final.detail.length) replay.timer = setTimeout(tick, 900);
+  }
+}
+
+function tick() {
+  const total = S.final.detail.length;
+  if (route() !== '/results' || replay.step >= total) return;
+  replay.step += 1;
+  drawBoard();
+  if (replay.step < total) replay.timer = setTimeout(tick, Math.max(700, Math.min(2200, 12000 / total)));
+}
+
+function drawBoard(instant = false) {
+  const board = document.getElementById('board');
+  if (!board) return;
+  const detail = S.final.detail;
+  const k = Math.min(replay.step, detail.length);
+  const rows = tallyPartial(S.final.works, detail.slice(0, k));
+  const maxTotal = Math.max(1, detail.length * S.final.works.length);
+  const finished = k === detail.length;
+  board.querySelectorAll('li').forEach((li) => { if (instant) li.style.transition = 'none'; });
+  rows.forEach((r, i) => {
+    const li = board.querySelector(`li[data-id="${r.id}"]`);
+    li.style.transform = `translateY(${i * 64}px)`;
+    li.className = k && r.rank <= 3 ? `p${r.rank}` : '';
+    li.querySelector('.rk').textContent = k ? r.rank : '–';
+    li.querySelector('.tv').textContent = r.total;
+    li.querySelector('.track i').style.width = `${(r.total / maxTotal) * 100}%`;
+    li.querySelector('.tiechip').innerHTML = finished && r.tied ? ' <span class="chip chip-red">並列</span>' : '';
+  });
+  if (instant) requestAnimationFrame(() => board.querySelectorAll('li').forEach((li) => { li.style.transition = ''; }));
+  document.getElementById('pc').textContent = k;
+  document.getElementById('pbar').style.width = `${detail.length ? (k / detail.length) * 100 : 0}%`;
+  const flash = document.getElementById('flash');
+  if (k && !finished && S.phase === 'final_result') {
+    const b = detail[k - 1];
+    const top = S.final.works.find((w) => b.scores[w.id] === S.final.works.length);
+    flash.style.visibility = 'visible';
+    document.getElementById('flashMsg').innerHTML = `開出第 ${k} 張（${esc(b.label)}）：最高分 ${S.final.works.length} 分給了 ${q(top?.title ?? '')}`;
+  } else if (finished && detail.length) {
+    flash.style.visibility = 'visible';
+    document.getElementById('flashMsg').textContent = S.phase === 'final_result' ? `全部 ${detail.length} 張開票完畢！` : `目前已收到 ${detail.length} 張選票（投票中，結果可能變動）`;
+  } else flash.style.visibility = 'hidden';
+  drawPodium(finished && S.phase === 'final_result');
+}
+
+function drawPodium(show) {
+  const el = document.getElementById('podium');
+  if (!el) return;
+  if (!show || !S.final.tally.rows.length) { el.innerHTML = ''; return; }
+  const rows = S.final.tally.rows;
+  const winners = rows.filter((r) => r.rank <= 3);
+  const tieNote = rows.some((r) => r.tiebreak && r.rank <= 4) ? '<p class="hint" style="margin-top:8px">部分作品總分相同，已依「拿到最高分的次數」依序比較決定名次。</p>' : '';
+  const cut = rows.filter((r) => r.rank <= 3).length > 3 ? '<p class="hint" style="margin-top:8px">名次並列，得獎作品超過三部，請由評審會討論決定。</p>' : '';
+  el.innerHTML = `<div class="panel"><div class="panel-head"><h2 class="panel-title gold">得獎作品</h2></div>
+    <div class="panel-body"><div class="podium">${winners.map((r) => `<div class="pod p${r.rank}"><p class="place">${PLACE[r.rank - 1]}${r.tied ? '（並列）' : ''}</p><p class="tt">${q(r.title)}</p><p class="pts">${r.total}<small class="muted small"> 分</small></p></div>`).join('')}</div>${tieNote}${cut}</div></div>`;
+}
+
+// ---------- 主持人後台 ----------
+function pageAdmin() {
+  if (!adminKey || !A) return adminLogin();
+  const a = A;
+  const rv = a.revival;
+  const finalLocked = a.final.ballots > 0;
+  main.innerHTML = `<div class="stack">
+    <section class="hero" style="grid-template-columns:1fr auto">
+      <div><p class="eyebrow"><span class="dot pulse"></span>主持人後台</p><h1 style="font-size:clamp(28px,5vw,40px)">${esc(a.title)}</h1></div>
+      <div><button class="btn btn-ghost btn-sm" id="logout">登出後台</button></div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head"><h2 class="panel-title red">階段控制</h2><span class="hint">切換後所有人的畫面會即時更新</span></div>
+      <div class="panel-body"><div class="phase-btns">${a.phases.map((p, i) => `<button data-phase="${p.id}" ${a.phase === p.id ? 'aria-current="step"' : ''}><span class="n">0${i + 1}</span>${esc(p.label)}</button>`).join('')}</div>
+      <p class="hint" style="margin-top:12px">流程：準備中 → 開放敗部復活投票 → 公布復活結果（復活作品自動加入複審）→ 開放複審投票 → 截止並開票。往回切到敗部復活階段時，若復活名單改變，複審選票會被清除。</p></div>
+    </section>
+
+    <section class="grid g-2">
+      <div class="panel">
+        <div class="panel-head"><h2 class="panel-title gold">敗部復活</h2><span class="hint">已投 ${rv.ballots} 人</span></div>
+        <div class="panel-body">
+          <label class="label" for="att">與會人數</label>
+          <div class="row"><input class="field" id="att" type="number" min="1" inputmode="numeric" style="max-width:140px" value="${a.settings.attendees ?? ''}" placeholder="${rv.ballots}" />
+          <button class="btn btn-ghost btn-sm" id="saveAtt">儲存</button><button class="btn btn-ghost btn-sm" id="autoAtt">改回依投票人數</button></div>
+          <p class="hint" style="margin-top:4px">留空＝以實際投票人數（${rv.ballots}）當作與會人數。目前以 ${rv.attendees} 人計算。</p>
+          <p class="label" style="margin-top:16px">復活門檻</p>
+          <div class="seg" role="group" aria-label="復活門檻"><button data-th="gte" aria-pressed="${a.settings.threshold === 'gte'}">達二分之一（≥）</button><button data-th="gt" aria-pressed="${a.settings.threshold === 'gt'}">超過二分之一（&gt;）</button></div>
+          <p class="hint" style="margin-top:4px">「以上」依法規慣例含本數，預設為「達二分之一」。目前需 <b>${rv.need}</b> 票。</p>
+          <ul class="rv" style="margin:12px -16px -16px;border-top:1px solid var(--rule)">${(rv.rows ?? []).map((r) => `<li class="${r.revived ? 'yes' : ''}"><span>${q(r.title)} ${r.revived ? '<span class="chip chip-gold">將復活</span>' : ''}</span><span class="v">${r.votes}</span></li>`).join('')}</ul>
+        </div>
+      </div>
+      <div class="panel">
+        <div class="panel-head"><h2 class="panel-title">複審</h2><span class="hint">已投 ${a.final.ballots} / ${a.voters.length}・作品 ${a.final.works.length} 部</span></div>
+        <div class="panel-body stack" style="--gap:16px">
+          <label class="toggle"><input type="checkbox" id="liveFinal" ${a.settings.liveFinal ? 'checked' : ''}><span class="sw"></span><span><b>投票中即時顯示總分</b><br><span class="hint">關閉時，要等「截止並開票」才會公布分數（建議關閉）。</span></span></label>
+          <label class="toggle"><input type="checkbox" id="publicNames" ${a.settings.publicNames ? 'checked' : ''}><span class="sw"></span><span><b>開票明細顯示評審名字</b><br><span class="hint">關閉時以「評審 A、B、C」匿名顯示。</span></span></label>
+          ${a.final.tally ? `<div><p class="label">目前排名（只有主持人看得到）</p><ol style="margin:0;padding-left:20px;font-size:14px">${a.final.tally.rows.map((r) => `<li>${q(r.title)}：<b>${r.total}</b> 分</li>`).join('')}</ol></div>` : ''}
+        </div>
+      </div>
+    </section>
+
+    <section class="grid g-2">
+      <div class="panel">
+        <div class="panel-head"><h2 class="panel-title">評審名單</h2><span class="hint">${a.voters.length} 人</span></div>
+        <ul class="works">${a.voters.map((v) => `<li><span class="t">${esc(v.name)}</span><span class="chip ${v.revivalVoted ? 'chip-gold' : 'chip-dim'}">復活${v.revivalVoted ? '✓' : '–'}</span><span class="chip ${v.finalVoted ? 'chip-blue' : 'chip-dim'}">複審${v.finalVoted ? '✓' : '–'}</span><button class="btn btn-ghost btn-sm" data-del="${v.id}" data-name="${esc(v.name)}">移除</button></li>`).join('') || '<li class="hint">尚無評審</li>'}</ul>
+      </div>
+      <div class="panel">
+        <div class="panel-head"><h2 class="panel-title">作品名單</h2><span class="hint">一行一部作品</span></div>
+        <div class="panel-body">
+          <div class="grid g-2" style="gap:12px">
+            <div><label class="label" for="wf">進入複審</label><textarea class="field" id="wf">${esc(a.works.finalist.map((w) => w.title).join('\n'))}</textarea></div>
+            <div><label class="label" for="wr">敗部復活</label><textarea class="field" id="wr">${esc(a.works.revival.map((w) => w.title).join('\n'))}</textarea></div>
+          </div>
+          <label class="label" for="ttl" style="margin-top:12px">網站標題</label>
+          <input class="field" id="ttl" value="${esc(a.title)}" maxlength="80" />
+          <div class="row" style="margin-top:12px"><button class="btn btn-primary" id="saveWorks">儲存名單與標題</button><span class="hint">已有選票時不能改作品名單。</span></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="grid g-2">
+      <div class="panel">
+        <div class="panel-head"><h2 class="panel-title red">資料</h2></div>
+        <div class="panel-body row">
+          <a class="btn btn-ghost" href="${API}/api/admin/export.csv?key=${encodeURIComponent(adminKey)}">匯出 CSV</a>
+          <button class="btn btn-ghost" data-reset="final" ${finalLocked ? '' : 'disabled'}>清除複審選票</button>
+          <button class="btn btn-ghost" data-reset="revival">清除所有選票</button>
+          <button class="btn btn-danger" data-reset="all">全部重設</button>
+        </div>
+      </div>
+      <div class="panel">
+        <div class="panel-head"><h2 class="panel-title">操作紀錄</h2></div>
+        <div class="panel-body"><ul class="feed">${a.log.map((l) => `<li><time>${hhmm(l.at)}</time><span>${esc(l.message)}</span></li>`).join('') || '<li>尚無紀錄</li>'}</ul></div>
+      </div>
+    </section>
+  </div>`;
+  bindAdmin();
+}
+
+function adminLogin() {
+  main.innerHTML = `<div style="max-width:420px;margin:40px auto">
+    <form class="panel" id="loginForm" novalidate>
+      <div class="panel-head"><h1 class="panel-title red">主持人後台</h1></div>
+      <div class="panel-body">
+        <label class="label" for="pw">管理密碼</label>
+        <input class="field" id="pw" type="password" autocomplete="current-password" required />
+        <p class="hint" style="margin-top:4px">密碼是部署時設定的 ADMIN_PASSWORD。</p>
+        <p class="err" id="pwErr" role="alert" style="margin-top:8px"></p>
+        <button class="btn btn-primary" style="margin-top:8px;width:100%">進入後台</button>
+      </div>
+    </form></div>`;
+  const f = document.getElementById('loginForm');
+  f.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    adminKey = f.pw.value;
+    try {
+      A = await api('/api/admin/login', { method: 'POST', admin: true });
+      store.set(SS_ADMIN, adminKey, sessionStorage);
+      f.pw.blur(); lastSig = ''; render(true);
+    } catch (err) { adminKey = null; document.getElementById('pwErr').textContent = err.message; }
+  });
+}
+
+async function adminCall(path, body, okMsg) {
+  try {
+    A = await api(path, { method: 'POST', body, admin: true });
+    lastSig = ''; render(true);
+    if (okMsg) toast(okMsg);
+    return true;
+  } catch (e) { toast(e.message, true); return false; }
+}
+
+function bindAdmin() {
+  main.querySelector('#logout').addEventListener('click', () => { adminKey = null; A = null; store.set(SS_ADMIN, null, sessionStorage); lastSig = ''; render(true); });
+  main.querySelectorAll('[data-phase]').forEach((b) => b.addEventListener('click', async () => {
+    const p = b.dataset.phase;
+    if (p === A.phase) return;
+    const label = A.phases.find((x) => x.id === p).label;
+    const backwards = A.phases.findIndex((x) => x.id === p) < A.phases.findIndex((x) => x.id === A.phase);
+    const warn = backwards && A.final.ballots && ['waiting', 'revival'].includes(p) ? `<br><br><b style="color:#FF8A96">復活名單會重新計算，已投的 ${A.final.ballots} 張複審選票將被清除。</b>` : '';
+    const extra = p === 'revival_result' ? '<br><br>敗部復活將截止，達門檻的作品會加入複審名單。' : p === 'final_result' ? '<br><br>複審將截止，所有人的畫面會開始開票。' : '';
+    if (await confirmDialog({ title: '切換階段', body: `要切換到「${esc(label)}」嗎？${extra}${warn}`, ok: `切換到${label}`, danger: Boolean(warn) })) {
+      adminCall('/api/admin/phase', { phase: p }, `已切換到「${label}」`);
+    }
+  }));
+  main.querySelector('#saveAtt').addEventListener('click', () => {
+    const v = main.querySelector('#att').value.trim();
+    adminCall('/api/admin/settings', { attendees: v === '' ? null : Number(v) }, '已更新與會人數');
+  });
+  main.querySelector('#autoAtt').addEventListener('click', () => adminCall('/api/admin/settings', { attendees: null }, '改為依投票人數計算'));
+  main.querySelectorAll('[data-th]').forEach((b) => b.addEventListener('click', () => adminCall('/api/admin/settings', { threshold: b.dataset.th }, '已更新門檻')));
+  main.querySelector('#liveFinal').addEventListener('change', (e) => adminCall('/api/admin/settings', { liveFinal: e.target.checked }));
+  main.querySelector('#publicNames').addEventListener('change', (e) => adminCall('/api/admin/settings', { publicNames: e.target.checked }));
+  main.querySelector('#saveWorks').addEventListener('click', async () => {
+    const lines = (id) => main.querySelector(id).value.split('\n').map((s) => s.trim()).filter(Boolean);
+    const title = main.querySelector('#ttl').value;
+    const same = (arr, list) => arr.join('\n') === list.map((w) => w.title).join('\n');
+    if (!same(lines('#wf'), A.works.finalist) || !same(lines('#wr'), A.works.revival)) {
+      if (!(await adminCall('/api/admin/works', { finalist: lines('#wf'), revival: lines('#wr') }))) return;
+    }
+    adminCall('/api/admin/settings', { title }, '已儲存');
+  });
+  main.querySelectorAll('[data-del]').forEach((b) => b.addEventListener('click', async () => {
+    if (await confirmDialog({ title: '移除評審', body: `要移除「${esc(b.dataset.name)}」嗎？他的敗部復活與複審選票也會一起刪除。`, ok: '移除評審', danger: true })) {
+      adminCall('/api/admin/voter/delete', { id: b.dataset.del }, '已移除');
+    }
+  }));
+  main.querySelectorAll('[data-reset]').forEach((b) => b.addEventListener('click', async () => {
+    const scope = b.dataset.reset;
+    const text = { final: '清除所有複審選票？', revival: '清除所有敗部復活與複審選票？評審名單會保留。', all: '全部重設？評審名單、所有選票與紀錄都會刪除，階段回到「準備中」。作品名單會保留。' }[scope];
+    if (await confirmDialog({ title: '清除資料', body: `${text}此動作無法復原。`, ok: { final: '清除複審選票', revival: '清除所有選票', all: '全部重設' }[scope], danger: true })) {
+      adminCall('/api/admin/reset', { scope }, '已清除');
+    }
+  }));
+}
+
+// ---------- 啟動 ----------
+window.addEventListener('hashchange', () => {
+  lastSig = '';
+  if (route() !== '/vote') { draft.revival = null; draft.final = null; }
+  if (route() === '/admin' && adminKey && !A) refresh(); else render(true);
+  window.scrollTo(0, 0);
+});
+main.innerHTML = '<div class="panel panel-body" role="status"><p class="muted">載入中…（免費主機閒置後第一次開啟約需 30 秒）</p></div>';
+refresh();
+connect();
