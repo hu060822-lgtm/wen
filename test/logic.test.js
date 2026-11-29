@@ -1,0 +1,85 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { revivalTally, finalWorks, validateScores, finalTally } from '../src/logic.js';
+
+function base(phase = 'revival') {
+  return {
+    phase,
+    settings: { threshold: 'gte', attendees: null },
+    works: {
+      finalist: [{ id: 'f1', title: '甲' }, { id: 'f2', title: '乙' }],
+      revival: [{ id: 'r1', title: '丙' }, { id: 'r2', title: '丁' }, { id: 'r3', title: '戊' }],
+    },
+    revival: { ballots: {} },
+    final: { ballots: {} },
+  };
+}
+
+test('敗部復活：達二分之一（含本數）即復活', () => {
+  const s = base();
+  s.revival.ballots = { a: { ids: ['r1', 'r2'] }, b: { ids: ['r1'] }, c: { ids: [] }, d: { ids: ['r1', 'r3'] } };
+  const t = revivalTally(s);
+  assert.equal(t.attendees, 4);
+  assert.equal(t.need, 2);
+  assert.deepEqual(t.rows.map((r) => [r.id, r.votes, r.revived]), [['r1', 3, true], ['r2', 1, false], ['r3', 1, false]]);
+});
+
+test('敗部復活：可改為超過二分之一，並可手動指定與會人數', () => {
+  const s = base();
+  s.revival.ballots = { a: { ids: ['r1', 'r2'] }, b: { ids: ['r2'] }, c: { ids: ['r1'] }, d: { ids: [] } };
+  s.settings.threshold = 'gt';
+  assert.equal(revivalTally(s).need, 3);
+  assert.equal(revivalTally(s).rows.filter((r) => r.revived).length, 0);
+  s.settings.threshold = 'gte';
+  s.settings.attendees = 5; // 有人到場但沒投票
+  assert.equal(revivalTally(s).need, 3);
+});
+
+test('復活作品在結果公布後才加入複審名單', () => {
+  const s = base('revival');
+  s.revival.ballots = { a: { ids: ['r2'] }, b: { ids: ['r2'] } };
+  assert.deepEqual(finalWorks(s).map((w) => w.id), ['f1', 'f2']);
+  s.phase = 'revival_result';
+  assert.deepEqual(finalWorks(s).map((w) => w.id), ['f1', 'f2', 'r2']);
+});
+
+test('複審選票必須是 1..N 不重複', () => {
+  const works = [{ id: 'a' }, { id: 'b' }, { id: 'c' }];
+  assert.equal(validateScores({ a: 3, b: 2, c: 1 }, works), null);
+  assert.match(validateScores({ a: 3, b: 3, c: 1 }, works), /只能使用一次/);
+  assert.match(validateScores({ a: 3, b: 2 }, works), /全部 3 部/);
+  assert.match(validateScores({ a: 4, b: 2, c: 1 }, works), /1 到 3/);
+  assert.match(validateScores({ a: 3, b: 2, x: 1 }, works), /全部 3 部/);
+});
+
+test('複審加總排序，同分比較最高分次數', () => {
+  const s = base('final');
+  s.works.finalist.push({ id: 'f3', title: '己' });
+  s.revival.ballots = {};
+  // 三部作品 → 3,2,1
+  s.final.ballots = {
+    a: { scores: { f1: 3, f2: 1, f3: 2 } },
+    b: { scores: { f1: 1, f2: 3, f3: 2 } },
+    c: { scores: { f1: 2, f2: 3, f3: 1 } },
+  };
+  const t = finalTally(s);
+  // f1=6, f2=7, f3=5
+  assert.deepEqual(t.rows.map((r) => [r.id, r.total, r.rank]), [['f2', 7, 1], ['f1', 6, 2], ['f3', 5, 3]]);
+
+  s.final.ballots = {
+    a: { scores: { f1: 3, f2: 1, f3: 2 } },
+    b: { scores: { f1: 1, f2: 2, f3: 3 } },
+  };
+  // f1=4（一次 3 分）, f2=3, f3=5
+  const t2 = finalTally(s);
+  assert.deepEqual(t2.rows.map((r) => r.id), ['f3', 'f1', 'f2']);
+
+  s.final.ballots = {
+    a: { scores: { f1: 3, f2: 2, f3: 1 } },
+    b: { scores: { f1: 1, f2: 2, f3: 3 } },
+  };
+  // f1=4 (3,1), f2=4 (2,2), f3=4 (1,3) → f1 與 f3 各一次 3 分且各一次 1 分 → 並列第一；f2 第三
+  const t3 = finalTally(s);
+  const byId = Object.fromEntries(t3.rows.map((r) => [r.id, [r.rank, r.tied]]));
+  assert.deepEqual(byId, { f1: [1, true], f3: [1, true], f2: [3, false] });
+});
