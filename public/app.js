@@ -1031,9 +1031,9 @@ function bindRunoff() {
 }
 
 // ---------- 複審逐部開票動畫 ----------
-// 主持人每開一部作品，大家的畫面會每 3 秒加上一位評審的分數，排名跟著即時換位。
+// 主持人每開一部作品，大家的畫面會每 1.5 秒加上一位評審的分數，排名跟著即時換位。
 // 動畫狀態放在頁面之外，畫面重畫時能接著播。
-const SCORE_GAP = 3000;
+const SCORE_GAP = 1500;
 const fx = { key: '', shown: 0, cur: null, step: 0, timer: 0 };
 
 function fxStop() { clearTimeout(fx.timer); fx.timer = 0; fx.cur = null; fx.step = 0; }
@@ -1378,7 +1378,7 @@ function pendingVoters(a) {
 
 // 揭曉時帶上「目前揭曉到第幾個」：兩台裝置同時按、或連按兩下，只會揭曉一個
 function revealAt(stage) { return A?.reveal?.[stage] ?? 0; }
-// 複審每開一部，大螢幕要播「每 3 秒加一位評審」的動畫；播完前先不讓主持人按下一部，避免跳過
+// 複審每開一部，大螢幕要播「每 1.5 秒加一位評審」的動畫；播完前先不讓主持人按下一部，避免跳過
 let finalCoolUntil = 0;
 let coolTimer = 0;
 function noteReveal(stage) {
@@ -1403,7 +1403,7 @@ function revealPanel(a) {
     stage = 'final'; title = '複審開票';
     total = a.final.total; k = Math.min(rev.final, total);
     const nx = a.final.works.find((w) => w.id === a.final.order[k]);
-    nextText = nx ? `下一部：${q(nx.title)}（大螢幕會每 3 秒加上一位評審的分數，約 ${Math.ceil((a.final.ballots * 3 + 3) / 5) * 5} 秒）` : '全部作品都已開出。';
+    nextText = nx ? `下一部：${q(nx.title)}（大螢幕會每 1.5 秒加上一位評審的分數，約 ${Math.ceil(a.final.ballots * 1.5 + 3)} 秒）` : '全部作品都已開出。';
     nextLabel = '開下一部';
   } else return '';
   const done = k >= total;

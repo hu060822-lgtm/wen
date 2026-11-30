@@ -282,7 +282,10 @@ async function readJson(req) {
     chunks.push(c);
   }
   if (!chunks.length) return {};
-  try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { fail(400, 'JSON 格式錯誤'); }
+  let body;
+  try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { fail(400, 'JSON 格式錯誤'); }
+  // 一律回傳物件：送來 null、陣列、數字等竄改過的內容時，當成空的請求處理，不讓伺服器出錯
+  return body && typeof body === 'object' && !Array.isArray(body) ? body : {};
 }
 
 function send(res, status, body, headers = {}) {
@@ -503,6 +506,10 @@ const routes = {
       await commit(msg);
     } else if (stage === 'final') {
       if (state.phase !== 'final_result') fail(409, '請先切換到「複審開票」');
+      // 驟死賽進行中收回作品，評審手機上的驟死賽選項會對不上大螢幕；先結束或取消那一輪
+      if (['prev', 'reset'].includes(action) && state.final.runoffs.some((r) => r.status === 'open')) {
+        fail(409, '驟死賽進行中，不能收回作品。請先截止或取消這一輪驟死賽。');
+      }
       const order = workOrder();
       const total = order.length;
       const before = state.reveal.final;
@@ -578,6 +585,8 @@ const routes = {
     for (const pid of ids) {
       const p = state.pending[pid];
       if (p.target && state.voters[p.target]) { plan.push([pid, p]); continue; }
+      // 複審已截止：不再加入新評審（否則新人可以在驟死賽投票），只能核准換裝置
+      if (state.phase === 'final_result') { skipped.push(p.name); continue; }
       // 新加入：名字被別人用走了（例如主持人自己用了同一個名字），保留申請讓主持人處理
       if (taken.has(p.name.toLowerCase())) { skipped.push(p.name); continue; }
       if (room <= 0) { skipped.push(p.name); continue; }
@@ -585,7 +594,7 @@ const routes = {
       taken.add(p.name.toLowerCase());
       plan.push([pid, p]);
     }
-    if (!plan.length) fail(409, skipped.length ? `無法核准「${skipped.join('、')}」：已經有同名評審或人數已達上限 ${MAX_VOTERS} 人。請拒絕後請對方換名字。` : '找不到這筆申請');
+    if (!plan.length) fail(409, skipped.length ? `無法核准「${skipped.join('、')}」：已經有同名評審、人數已達上限 ${MAX_VOTERS} 人，或投票已經結束。` : '找不到這筆申請');
     const names = [];
     for (const [pid, p] of plan) {
       delete state.pending[pid];
@@ -756,7 +765,7 @@ const routes = {
       const v = runoffVotes(r);
       lines.push('');
       lines.push([q(`驟死賽 第 ${i + 1} 輪`), q('評審'), ...r.ids.map((id) => q(fw.find((w) => w.id === id)?.title ?? id))].join(','));
-      for (const [vid, pick] of Object.entries(r.ballots)) lines.push([q(''), q(state.voters[vid]?.name ?? vid), ...r.ids.map((id) => (pick === id ? 1 : 0))].join(','));
+      for (const [vid, pick] of Object.entries(r.ballots)) lines.push([q(''), q(state.voters[vid]?.name ?? (state.final.ballots[vid]?.name ? `${state.final.ballots[vid].name}（已離開）` : vid)), ...r.ids.map((id) => (pick === id ? 1 : 0))].join(','));
       lines.push([q(''), q('得票'), ...r.ids.map((id) => v[id])].join(','));
     });
     return { __raw: '﻿' + lines.join('\r\n'), type: 'text/csv; charset=utf-8', filename: 'literary-award-votes.csv' };
@@ -766,7 +775,9 @@ const routes = {
 // ---- 靜態檔 ----
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json' };
 async function serveStatic(res, pathname) {
-  const rel = pathname === '/' ? 'index.html' : decodeURIComponent(pathname).replace(/^\/+/, '');
+  let rel;
+  // 網址編碼壞掉（例如 /%E0%A4%A）時 decodeURIComponent 會丟錯；以前這會讓整個伺服器當掉
+  try { rel = pathname === '/' ? 'index.html' : decodeURIComponent(pathname).replace(/^\/+/, ''); } catch { return send(res, 400, 'Bad request'); }
   const file = path.resolve(PUBLIC, rel);
   if (!file.startsWith(PUBLIC + path.sep)) return send(res, 404, 'Not found');
   try {
@@ -806,8 +817,16 @@ function setSecurityHeaders(res) {
 // 可選：前端放在 GitHub Pages 時，用 ALLOWED_ORIGINS 允許跨網域呼叫 API
 const ALLOWED = (process.env.ALLOWED_ORIGINS ?? '').split(',').map((s) => s.trim()).filter(Boolean);
 
-const server = http.createServer(async (req, res) => {
-  const url = new URL(req.url, 'http://x');
+const server = http.createServer((req, res) => {
+  // 任何一個請求出錯都只影響那個請求，不能讓整個網站停掉
+  handle(req, res).catch((e) => {
+    console.error('[request]', e);
+    try { if (!res.headersSent) send(res, 500, { error: '伺服器發生錯誤，請稍後再試' }); else res.end(); } catch { /* 連線已斷 */ }
+  });
+});
+async function handle(req, res) {
+  let url;
+  try { url = new URL(req.url, 'http://x'); } catch { return send(res, 400, 'Bad request'); }
   const origin = req.headers.origin;
   if (origin && ALLOWED.includes(origin)) {
     res.setHeader('access-control-allow-origin', origin);
@@ -844,6 +863,11 @@ const server = http.createServer(async (req, res) => {
     console.error(e);
     send(res, 500, { error: '伺服器發生錯誤，請稍後再試' });
   }
-});
+}
 
+// 最後一道防線：漏接的錯誤只記錄下來，網站繼續運作（活動進行中當掉的代價太高）
+process.on('unhandledRejection', (e) => console.error('[unhandledRejection]', e));
+process.on('uncaughtException', (e) => console.error('[uncaughtException]', e));
+
+server.on('error', (e) => { console.error('[server]', e); process.exit(1); });
 server.listen(PORT, () => console.log(`[server] http://localhost:${PORT}`));

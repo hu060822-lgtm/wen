@@ -515,3 +515,43 @@ test('壞掉的資料檔：伺服器仍能啟動並從空白開始，不會整�
   assert.equal(s.phase, 'waiting');
   assert.equal((await call('/api/admin/state', { admin: ADMIN })).status, 200);
 });
+
+test('奇怪的網址與竄改的請求內容：只回錯誤，伺服器不會當掉', async () => {
+  // 壞掉的網址編碼以前會讓整個伺服器停掉
+  const bad = await new Promise((resolve) => {
+    http.get({ host: '127.0.0.1', port, path: '/%E0%A4%A' }, (res) => { res.resume(); resolve(res.statusCode); }).on('error', () => resolve('ERR'));
+  });
+  assert.equal(bad, 400);
+  assert.equal((await call('/healthz')).status, 200);
+  for (const p of ['/api/join', '/api/revival', '/api/final', '/api/runoff', '/api/admin/phase', '/api/admin/settings', '/api/admin/reveal', '/api/admin/approve']) {
+    for (const raw of ['null', '[]', '123', '"x"']) {
+      const r = await call(p, { raw, admin: ADMIN });
+      assert.ok(r.status < 500, `${p} ${raw} -> ${r.status}`);
+    }
+  }
+  // 名字送物件不會變成「[object Object]」
+  assert.equal((await call('/api/join', { body: { name: { a: 1 } } })).status, 400);
+  assert.equal((await call('/healthz')).status, 200);
+});
+
+test('驟死賽進行中不能收回作品；投票結束後不能再核准新評審', async () => {
+  await A('/api/admin/reset', { scope: 'all' });
+  await A('/api/admin/settings', { requireApproval: true });
+  const t = await judges(['甲', '乙']);
+  await phase('revival'); await phase('revival_result'); await phase('reading');
+  await join('遲到的人');  // 申請放著沒核准
+  await phase('final');
+  const works = (await call('/api/state')).data.final.works;
+  await call('/api/final', { body: { scores: scoresFor(works, [6, 5, 4, 3, 2, 1]) }, voter: t.甲 });
+  await call('/api/final', { body: { scores: scoresFor(works, [1, 2, 3, 4, 5, 6]) }, voter: t.乙 });
+  await phase('final_result');
+  await A('/api/admin/reveal', { stage: 'final', action: 'all' });
+  const pid = (await adminState()).pending.find((p) => p.name === '遲到的人').id;
+  assert.equal((await A('/api/admin/approve', { id: pid })).status, 409, '投票結束後新加入的人不能在驟死賽投票');
+  const tie = (await adminState()).final.tally.ties[0];
+  assert.equal((await A('/api/admin/runoff', { action: 'start', ids: tie.ids })).status, 200);
+  assert.equal((await A('/api/admin/reveal', { stage: 'final', action: 'prev' })).status, 409);
+  assert.equal((await A('/api/admin/reveal', { stage: 'final', action: 'reset' })).status, 409);
+  assert.equal((await A('/api/admin/runoff', { action: 'cancel' })).status, 200);
+  assert.equal((await A('/api/admin/reveal', { stage: 'final', action: 'prev' })).status, 200);
+});
