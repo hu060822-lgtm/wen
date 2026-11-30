@@ -2,6 +2,7 @@ import http from 'node:http';
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { createStore } from './store.js';
 import QRCode from 'qrcode';
@@ -48,6 +49,28 @@ async function buildId() {
   return h.digest('hex').slice(0, 12);
 }
 const BUILD = await buildId();
+
+// ---- 作品全文 ----
+// 程式碼庫是公開的，所以全文不放在原始碼裡：從環境變數 WORK_TEXTS（JSON 經 gzip 後 base64）
+// 或伺服器上的 data/texts.json 讀取。格式：{ "作品標題": { "body": "...", "notes": ["..."] } }
+const normTitle = (t) => String(t ?? '').normalize('NFKC').replace(/[〈〉《》<>\s]/g, '').toLowerCase();
+async function loadTexts() {
+  try {
+    const raw = process.env.WORK_TEXTS
+      ? zlib.gunzipSync(Buffer.from(process.env.WORK_TEXTS, 'base64')).toString('utf8')
+      : await fs.readFile(path.join(ROOT, 'data', 'texts.json'), 'utf8');
+    const data = JSON.parse(raw);
+    return new Map(Object.entries(data).map(([t, v]) => [normTitle(t), {
+      body: String(v?.body ?? ''),
+      notes: Array.isArray(v?.notes) ? v.notes.map(String) : [],
+    }]));
+  } catch (e) {
+    if (e.code !== 'ENOENT') console.error('[texts] 讀取作品全文失敗', e.message);
+    return new Map();
+  }
+}
+const TEXTS = await loadTexts();
+console.log(`[texts] 已載入 ${TEXTS.size} 篇作品全文`);
 
 const store = await createStore({
   databaseUrl: process.env.DATABASE_URL,
@@ -146,10 +169,15 @@ function publicState(voterId, isAdmin = false, pendingId = null) {
   const showFinal = isAdmin || state.phase === 'final_result' || (state.phase === 'final' && state.settings.liveFinal);
   const sorted = finalOrder();
   const finalTotal = sorted.length;
-  // 複審逐張開票：開票階段只給主持人已開出的選票
-  const finalShown = state.phase === 'final_result' && !isAdmin ? Math.min(state.reveal.final, finalTotal) : finalTotal;
-  const shownBallots = sorted.slice(0, finalShown).map(([, b]) => b);
-  const finalBallots = sorted.slice(0, finalShown).map(([id, b], i) => ({ label: voterLabel(id, i), scores: b.scores }));
+  // 複審逐部開票：開票順序由伺服器打散；開票階段只給已開出的作品分數，還沒開的作品連分數都不送出去。
+  const order = workOrder(fw);
+  const worksShown = state.phase === 'final_result' ? Math.min(state.reveal.final, order.length) : order.length;
+  const visible = new Set(isAdmin ? order : order.slice(0, worksShown));
+  const pick = (scores) => Object.fromEntries(Object.entries(scores).filter(([w]) => visible.has(w)));
+  const shownBallots = sorted.map(([, b]) => ({ ...b, scores: pick(b.scores) }));
+  const finalBallots = sorted.map(([id, b], i) => ({ label: voterLabel(id, i), scores: pick(b.scores) }));
+  const tally = showFinal ? finalTally(state, shownBallots) : null;
+  if (tally && !isAdmin) tally.rows = tally.rows.filter((r) => visible.has(r.id));
   const pend = pendingId && state.pending[pendingId];
   const me = voterId && state.voters[voterId]
     ? {
@@ -180,9 +208,11 @@ function publicState(voterId, isAdmin = false, pendingId = null) {
     final: {
       works: fw,
       ballots: finalTotal,
-      tally: showFinal ? finalTally(state, shownBallots) : null,
+      tally,
       detail: showFinal ? finalBallots : null,
-      revealed: state.phase === 'final_result' ? Math.min(state.reveal.final, finalTotal) : finalTotal,
+      revealed: worksShown,
+      total: order.length,
+      order: isAdmin ? order : order.slice(0, worksShown),
     },
     log: state.log.slice(0, 20),
     reveal: isAdmin ? state.reveal : undefined,
@@ -190,8 +220,14 @@ function publicState(voterId, isAdmin = false, pendingId = null) {
       .map(([id, p]) => ({ id, name: p.name, at: p.at, rebind: Boolean(p.target) })) : undefined,
     backups: isAdmin ? backupList : undefined,
     joinOpen: !JOIN_CLOSED[state.phase],
+    texts: [...state.works.finalist, ...state.works.revival].filter((w) => TEXTS.has(normTitle(w.title))).length,
     me,
   };
+}
+
+// 複審作品開票順序：以伺服器端亂數打散，大家事先猜不到下一部是哪一部。
+function workOrder(works = finalWorks(state)) {
+  return shuffledOrder(works.map((w) => w.id), `${state.secret}:works`);
 }
 
 // 開票順序：以伺服器端亂數打散，開票明細的「評審 A、B、C」不會對應到投票先後。
@@ -249,7 +285,7 @@ function requireAdmin(req) {
 const cleanTitle = (s) => cleanText(s, 80);
 
 const JOIN_CLOSED = {
-  revival: '敗部復活投票已經開始，現在不能加入。敗部復活結果公布後、複審投票開始前可以加入。',
+  revival: '敗部復活投票已經開始，現在不能加入。敗部復活結果公布後、閱讀作品期間（複審投票開始前）可以加入。',
   final: '複審投票已經開始，現在不能加入評審。',
   final_result: '投票已經結束，現在不能加入評審。',
 };
@@ -298,6 +334,24 @@ const routes = {
     state.voters[id] = { name: n, tokenHash: sha(token), joinedAt: now() };
     await commit(`${n} 加入評審`);
     return { token, state: publicState(id) };
+  },
+
+  // 作品全文：只給已核准的評審（「閱讀作品」階段開始後）與主持人；未加入、等待核准的人拿不到。
+  'GET /api/texts': (req) => {
+    const isAdmin = auth.verify(req.headers['x-admin-token']);
+    if (!isAdmin) {
+      rateLimit('vote', req);
+      voterFrom(req) ?? notApproved(req) ?? fail(401, '請先加入評審，主持人核准後就能閱讀作品');
+      if (!phaseAtLeast('reading')) fail(409, '主持人開放「閱讀作品」之後才能閱讀全文');
+    }
+    const works = finalWorks(state);
+    return {
+      phase: state.phase,
+      works: works.map((w) => {
+        const t = TEXTS.get(normTitle(w.title));
+        return { id: w.id, title: w.title, revived: w.revived, body: t?.body ?? null, notes: t?.notes ?? [] };
+      }),
+    };
   },
 
   'POST /api/revival': async (req) => {
@@ -383,17 +437,20 @@ const routes = {
       await commit(msg);
     } else if (stage === 'final') {
       if (state.phase !== 'final_result') fail(409, '請先切換到「複審開票」');
-      const total = Object.keys(state.final.ballots).length;
+      const order = workOrder();
+      const total = order.length;
       const before = state.reveal.final;
       if (action === 'next') state.reveal.final = Math.min(before + 1, total);
       else if (action === 'prev') state.reveal.final = Math.max(before - 1, 0);
       else if (action === 'all') state.reveal.final = total;
       else if (action === 'reset') state.reveal.final = 0;
       else fail(400, '未知的動作');
+      const w = finalWorks(state).find((x) => x.id === order[state.reveal.final - 1]);
+      // 動態不寫分數，避免跑馬燈比開票動畫先爆雷
       const msg = action === 'reset' ? '主持人重新開始複審開票'
-        : action === 'prev' ? (before ? '主持人收回上一張選票' : null)
-        : action === 'all' ? `複審 ${total} 張選票全部開出`
-          : state.reveal.final !== before ? `複審開出第 ${state.reveal.final} 張選票` : null;
+        : action === 'prev' ? (before ? '主持人收回上一部作品' : null)
+        : action === 'all' ? `複審 ${total} 部作品全部開出`
+          : state.reveal.final !== before && w ? `複審開票：開出〈${w.title}〉` : null;
       await commit(msg);
     } else fail(400, '未知的揭曉階段');
     return publicState(null, true);
@@ -460,6 +517,22 @@ const routes = {
     }
     await commit(`主持人核准：${names.join('、')}`);
     return publicState(null, true);
+  },
+
+  // 主持人自己也是評審：在後台直接加入（已登入主持人，不需要再核准），這台裝置之後就能到「我要投票」投票。
+  'POST /api/admin/self-join': async (req) => {
+    requireAdmin(req);
+    const current = voterFrom(req);
+    if (current) return { token: null, name: state.voters[current].name, state: publicState(null, true) };
+    if (state.phase === 'final_result') fail(409, '投票已經結束，不能再加入評審');
+    const { name } = await readJson(req);
+    const n = cleanText(name, 20) || '主持人';
+    if (Object.values(state.voters).some((v) => sameName(v.name, n))) fail(409, `已經有評審叫「${n}」，請換一個名字`);
+    if (Object.keys(state.voters).length >= MAX_VOTERS) fail(409, `評審人數已達上限 ${MAX_VOTERS} 人`);
+    const token = crypto.randomBytes(24).toString('base64url');
+    state.voters[crypto.randomUUID()] = { name: n, tokenHash: sha(token), joinedAt: now(), host: true };
+    await commit(`主持人以「${n}」的身分加入評審`);
+    return { token, name: n, state: publicState(null, true) };
   },
 
   'POST /api/admin/reject': async (req) => {

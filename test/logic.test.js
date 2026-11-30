@@ -83,3 +83,11 @@ test('複審加總排序，同分比較最高分次數', () => {
   const byId = Object.fromEntries(t3.rows.map((r) => [r.id, [r.rank, r.tied]]));
   assert.deepEqual(byId, { f1: [1, true], f3: [1, true], f2: [3, false] });
 });
+
+test('閱讀作品階段：複審作品自動包含入圍與復活作品', () => {
+  const s = base('reading');
+  s.revival.ballots = { a: { ids: ['r3'] }, b: { ids: ['r3'] } };
+  assert.deepEqual(finalWorks(s).map((w) => [w.id, w.revived]), [['f1', false], ['f2', false], ['r3', true]]);
+  s.phase = 'final';
+  assert.deepEqual(finalWorks(s).map((w) => w.id), ['f1', 'f2', 'r3']);
+});
