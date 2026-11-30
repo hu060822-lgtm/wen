@@ -1031,9 +1031,9 @@ function bindRunoff() {
 }
 
 // ---------- 複審逐部開票動畫 ----------
-// 主持人每開一部作品，大家的畫面會每 3 秒加上一位評審的分數，排名跟著即時換位。
+// 主持人每開一部作品，大家的畫面會每 1.5 秒加上一位評審的分數，排名跟著即時換位。
 // 動畫狀態放在頁面之外，畫面重畫時能接著播。
-const SCORE_GAP = 3000;
+const SCORE_GAP = 1500;
 const fx = { key: '', shown: 0, cur: null, step: 0, timer: 0 };
 
 function fxStop() { clearTimeout(fx.timer); fx.timer = 0; fx.cur = null; fx.step = 0; }
@@ -1156,7 +1156,7 @@ const sfx = {
   ctx: null,
   toggle() { this.on = !this.on; store.set('wen.sfx', this.on ? '1' : null); if (this.on) this.audio(); },
   audio() {
-    try { this.ctx ??= new (window.AudioContext || window.webkitAudioContext)(); if (this.ctx.state === 'suspended') this.ctx.resume(); } catch { this.ctx = null; }
+    try { if (!this.ctx) this.ctx = new (window.AudioContext || window.webkitAudioContext)(); if (this.ctx.state === 'suspended') this.ctx.resume(); } catch { this.ctx = null; }
     return this.ctx;
   },
   tone(freq, start, dur, type = 'sine', vol = 0.18) {
@@ -1361,8 +1361,8 @@ function approvalPanel(a) {
     <div class="panel-head"><h2 class="panel-title gold">等待核准（${list.length}）</h2><span class="hint">確認是現場的評審本人再核准，可防止刷票</span></div>
     <ul class="works">${list.map((p) => `<li><span class="t"><b>${esc(p.name)}</b> ${p.rebind ? '<span class="chip chip-blue">換裝置</span>' : '<span class="chip chip-dim">新加入</span>'} <span class="hint">${hhmm(p.at)}</span></span>
       <button class="btn btn-ghost btn-sm" data-reject="${p.id}" data-name="${esc(p.name)}">拒絕</button>
-      <button class="btn btn-gold btn-sm" data-approve="${p.id}">核准</button></li>`).join('')}</ul>
-    ${list.length > 1 ? '<div class="panel-body"><button class="btn btn-ghost btn-sm" id="approveAll">全部核准</button></div>' : ''}
+      <button class="btn btn-gold btn-sm" data-approve="${p.id}" data-rebind="${p.rebind ? 1 : ''}" data-name="${esc(p.name)}">核准</button></li>`).join('')}</ul>
+    ${list.length > 1 ? '<div class="panel-body row"><button class="btn btn-ghost btn-sm" id="approveAll">全部核准</button><button class="btn btn-ghost btn-sm" id="rejectAll">全部拒絕</button></div>' : ''}
   </section>`;
 }
 
@@ -1374,6 +1374,19 @@ function pendingVoters(a) {
   return `<div class="panel-body" style="padding-bottom:0">${left.length
     ? `<p class="small"><b style="color:#FF8A96">還沒投票（${left.length}）：</b>${left.map((v) => esc(v.name)).join('、')}</p>`
     : '<p class="small"><span class="chip chip-ok">全員已投票</span> 可以截止並公布結果。</p>'}</div>`;
+}
+
+// 揭曉時帶上「目前揭曉到第幾個」：兩台裝置同時按、或連按兩下，只會揭曉一個
+function revealAt(stage) { return A?.reveal?.[stage] ?? 0; }
+// 複審每開一部，大螢幕要播「每 1.5 秒加一位評審」的動畫；播完前先不讓主持人按下一部，避免跳過
+let finalCoolUntil = 0;
+let coolTimer = 0;
+function noteReveal(stage) {
+  if (stage !== 'final') return;
+  finalCoolUntil = Date.now() + (A.final.ballots * SCORE_GAP) + 3500;
+  clearTimeout(coolTimer);
+  if (route() === '/admin') { lastSig = ''; render(true); }
+  coolTimer = setTimeout(() => { if (route() === '/admin') { lastSig = ''; render(true); } }, finalCoolUntil - Date.now() + 50);
 }
 
 function revealPanel(a) {
@@ -1390,10 +1403,11 @@ function revealPanel(a) {
     stage = 'final'; title = '複審開票';
     total = a.final.total; k = Math.min(rev.final, total);
     const nx = a.final.works.find((w) => w.id === a.final.order[k]);
-    nextText = nx ? `下一部：${q(nx.title)}（大螢幕會每 3 秒加上一位評審的分數，約 ${Math.ceil((a.final.ballots * 3 + 3) / 5) * 5} 秒）` : '全部作品都已開出。';
+    nextText = nx ? `下一部：${q(nx.title)}（大螢幕會每 1.5 秒加上一位評審的分數，約 ${Math.ceil(a.final.ballots * 1.5 + 3)} 秒）` : '全部作品都已開出。';
     nextLabel = '開下一部';
   } else return '';
   const done = k >= total;
+  const cooling = stage === 'final' && Date.now() < finalCoolUntil;
   return `<section class="panel" style="border-color:rgba(255,59,78,.5)">
     <div class="panel-head"><h2 class="panel-title red">${title}</h2><span class="hint">已揭曉 <b class="num" style="font-size:18px;color:var(--text)">${k}</b> / ${total}・<kbd>→</kbd> 或空白鍵揭曉下一個，<kbd>←</kbd> 收回</span></div>
     <div class="panel-body reveal">
@@ -1402,7 +1416,7 @@ function revealPanel(a) {
         <button class="btn btn-ghost btn-sm" data-reveal="reset" data-stage="${stage}" ${k ? '' : 'disabled'}>重來</button>
         <button class="btn btn-ghost btn-sm" data-reveal="prev" data-stage="${stage}" ${k ? '' : 'disabled'} title="按錯時收回上一個（快捷鍵 ←）">收回上一個</button>
         <button class="btn btn-ghost btn-sm" data-reveal="all" data-stage="${stage}" ${done ? 'disabled' : ''}>全部揭曉</button>
-        <button class="btn btn-danger big" data-reveal="next" data-stage="${stage}" id="revealNext" ${done ? 'disabled' : ''}>${nextLabel}</button>
+        <button class="btn btn-danger big" data-reveal="next" data-stage="${stage}" id="revealNext" ${done || cooling ? 'disabled' : ''}>${cooling ? '大螢幕加分中…' : nextLabel}</button>
       </div>
     </div>
   </section>`;
@@ -1433,7 +1447,7 @@ async function adminCall(path, body, okMsg) {
     lastSig = ''; render(true);
     if (okMsg) toast(okMsg);
     return true;
-  } catch (e) { toast(e.message, true); return false; }
+  } catch (e) { toast(e.message, true); if (e.status === 409) refresh(); return false; }
 }
 
 function bindAdmin() {
@@ -1442,10 +1456,19 @@ function bindAdmin() {
     if (action === 'reset' && !(await confirmDialog({ title: '重新揭曉', body: '所有人的畫面會回到尚未揭曉的狀態，要重來嗎？', ok: '重來' }))) return;
     if (action === 'all' && !(await confirmDialog({ title: '全部揭曉', body: '剩下的結果會一次全部公布，確定嗎？', ok: '全部揭曉', danger: true }))) return;
     b.disabled = true;
-    await adminCall('/api/admin/reveal', { stage, action });
+    const ok = await adminCall('/api/admin/reveal', { stage, action, at: revealAt(stage) });
+    if (ok && action === 'next') noteReveal(stage);
     if (action === 'next') main.querySelector('#revealNext')?.focus();
   }));
-  main.querySelectorAll('[data-approve]').forEach((b) => b.addEventListener('click', () => { b.disabled = true; adminCall('/api/admin/approve', { id: b.dataset.approve }, '已核准'); }));
+  main.querySelectorAll('[data-approve]').forEach((b) => b.addEventListener('click', async () => {
+    // 換裝置：核准後原本的手機會被登出、選票交給新裝置，要確認是本人
+    if (b.dataset.rebind && !(await confirmDialog({ title: '確認換裝置', body: `「${esc(b.dataset.name)}」已經是評審。核准後，他原本的裝置會被登出，選票改由這台新裝置使用。<br><br>請先當面確認是本人在換手機，不是別人冒用名字。`, ok: '是本人，核准' }))) return;
+    b.disabled = true;
+    adminCall('/api/admin/approve', { id: b.dataset.approve }, '已核准');
+  }));
+  main.querySelector('#rejectAll')?.addEventListener('click', async () => {
+    if (await confirmDialog({ title: '全部拒絕', body: `要拒絕全部 ${A.pending.length} 筆申請嗎？被拒絕的人可以重新申請。`, ok: '全部拒絕', danger: true })) adminCall('/api/admin/reject', { all: true }, '已全部拒絕');
+  });
   main.querySelector('#approveAll')?.addEventListener('click', async () => {
     if (await confirmDialog({ title: '全部核准', body: `要核准全部 ${A.pending.length} 筆申請嗎？請先確認都是現場的評審本人。`, ok: '全部核准' })) adminCall('/api/admin/approve', { all: true }, '已全部核准');
   });
@@ -1548,7 +1571,8 @@ document.addEventListener('keydown', async (e) => {
   if (!btn || btn.disabled || revealBusy) return;
   e.preventDefault();
   revealBusy = true;
-  try { await adminCall('/api/admin/reveal', { stage: btn.dataset.stage, action: e.key === 'ArrowLeft' ? 'prev' : 'next' }); } finally { revealBusy = false; }
+  const action = e.key === 'ArrowLeft' ? 'prev' : 'next';
+  try { const ok = await adminCall('/api/admin/reveal', { stage: btn.dataset.stage, action, at: revealAt(btn.dataset.stage) }); if (ok && action === 'next') noteReveal(btn.dataset.stage); } finally { revealBusy = false; }
 });
 
 // ---------- 啟動 ----------

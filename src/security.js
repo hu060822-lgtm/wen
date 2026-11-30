@@ -60,7 +60,8 @@ export function createRateLimiter({ limit, windowMs, now = () => Date.now() }) {
 
 /** 去掉控制字元、零寬字元與文字方向控制字元（避免名字偽裝成別人或打亂版面）。 */
 export function cleanText(s, max) {
-  return String(s ?? '')
+  // 只接受文字或數字：物件、陣列等竄改過的值一律當成空白，不會變成「[object Object]」
+  return (typeof s === 'string' || typeof s === 'number' ? String(s) : '')
     .normalize('NFKC')
     .replace(/\s+/g, ' ')
     .replace(/[\u0000-\u001F\u007F-\u009F\u200B-\u200F\u2028-\u202E\u2060-\u206F\uFEFF]/g, '')

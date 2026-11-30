@@ -48,7 +48,15 @@ export async function createStore({ databaseUrl, file }) {
   return {
     kind: 'file',
     async load() {
-      try { return JSON.parse(await fs.readFile(file, 'utf8')); } catch { return null; }
+      let raw;
+      try { raw = await fs.readFile(file, 'utf8'); } catch { return null; }
+      try { return JSON.parse(raw); } catch {
+        // 檔案壞掉：先另存一份再從空白開始，避免被新資料覆蓋而救不回來
+        const keep = `${file}.corrupt-${Date.now()}`;
+        await fs.copyFile(file, keep).catch(() => {});
+        console.error(`[store] 資料檔無法讀取，已另存為 ${keep}`);
+        return null;
+      }
     },
     async save(data) {
       const tmp = `${file}.tmp`;

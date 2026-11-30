@@ -161,7 +161,7 @@ function phaseAtLeast(p) { return PHASES.indexOf(state.phase) >= PHASES.indexOf(
 function revivalLocked() { return phaseAtLeast('reading') || (state.phase === 'revival_result' && state.reveal.revival > 0); }
 
 function voterLabel(id, i) {
-  return state.settings.publicNames ? state.voters[id]?.name ?? '（已移除）' : `評審 ${String.fromCharCode(65 + (i % 26))}${i >= 26 ? Math.floor(i / 26) : ''}`;
+  return state.settings.publicNames ? state.voters[id]?.name ?? state.final.ballots[id]?.name ?? '（已移除）' : `評審 ${String.fromCharCode(65 + (i % 26))}${i >= 26 ? Math.floor(i / 26) : ''}`;
 }
 
 function publicState(voterId, isAdmin = false, pendingId = null) {
@@ -282,7 +282,10 @@ async function readJson(req) {
     chunks.push(c);
   }
   if (!chunks.length) return {};
-  try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { fail(400, 'JSON 格式錯誤'); }
+  let body;
+  try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { fail(400, 'JSON 格式錯誤'); }
+  // 一律回傳物件：送來 null、陣列、數字等竄改過的內容時，當成空的請求處理，不讓伺服器出錯
+  return body && typeof body === 'object' && !Array.isArray(body) ? body : {};
 }
 
 function send(res, status, body, headers = {}) {
@@ -390,9 +393,10 @@ const routes = {
 
   'POST /api/revival': async (req) => {
     rateLimit('vote', req);
-    const id = voterFrom(req) ?? notApproved(req) ?? fail(401, '請先輸入名字加入投票');
-    if (state.phase !== 'revival') fail(409, '敗部復活投票目前沒有開放');
+    // 先收完整個請求再檢查身分與階段：訊號差時，送到一半主持人可能已經截止或移除這位評審
     const { ids } = await readJson(req);
+    const id = voterFrom(req) ?? notApproved(req) ?? fail(401, '請先輸入名字加入投票');
+    if (state.phase !== 'revival') fail(409, '敗部復活投票已經截止，這張選票沒有被計入');
     const valid = new Set(state.works.revival.map((w) => w.id));
     if (!Array.isArray(ids) || ids.length > valid.size * 2 || ids.some((x) => !valid.has(x))) fail(400, '選票內容錯誤');
     const again = Boolean(state.revival.ballots[id]);
@@ -403,9 +407,9 @@ const routes = {
 
   'POST /api/final': async (req) => {
     rateLimit('vote', req);
-    const id = voterFrom(req) ?? notApproved(req) ?? fail(401, '請先輸入名字加入投票');
-    if (state.phase !== 'final') fail(409, '複審投票目前沒有開放');
     const { scores } = await readJson(req);
+    const id = voterFrom(req) ?? notApproved(req) ?? fail(401, '請先輸入名字加入投票');
+    if (state.phase !== 'final') fail(409, '複審投票已經截止或尚未開放，這張選票沒有被計入');
     const err = validateScores(scores, finalWorks(state));
     if (err) fail(400, err);
     const again = Boolean(state.final.ballots[id]);
@@ -417,10 +421,10 @@ const routes = {
   // 驟死賽：在同分作品中選一部
   'POST /api/runoff': async (req) => {
     rateLimit('vote', req);
+    const { pick } = await readJson(req);
     const id = voterFrom(req) ?? notApproved(req) ?? fail(401, '請先輸入名字加入投票');
     const r = state.final.runoffs.find((x) => x.status === 'open');
-    if (!r || state.phase !== 'final_result') fail(409, '目前沒有進行中的驟死賽');
-    const { pick } = await readJson(req);
+    if (!r || state.phase !== 'final_result') fail(409, '驟死賽已經截止，這張選票沒有被計入');
     if (typeof pick !== 'string' || !r.ids.includes(pick)) fail(400, '請在同分作品中選一部');
     const again = Object.hasOwn(r.ballots, id);
     r.ballots[id] = pick;
@@ -463,7 +467,11 @@ const routes = {
     }
     // 驟死賽只在複審開票階段進行；離開就取消進行中的那一輪，重新開放複審投票則全部作廢
     if (phase !== 'final_result') state.final.runoffs = state.final.runoffs.filter((r) => r.status === 'closed');
-    if (PHASES.indexOf(phase) <= PHASES.indexOf('final')) state.final.runoffs = [];
+    if (PHASES.indexOf(phase) <= PHASES.indexOf('final')) {
+      state.final.runoffs = [];
+      // 重新開放複審投票＝重投：已離開評審留下的複審票不再保留
+      for (const id of Object.keys(state.final.ballots)) if (!state.voters[id]) delete state.final.ballots[id];
+    }
     const after = finalWorks(state).map((w) => w.id).join();
     let note = '';
     if (before !== after && Object.keys(state.final.ballots).length) {
@@ -476,7 +484,11 @@ const routes = {
 
   'POST /api/admin/reveal': async (req) => {
     requireAdmin(req);
-    const { stage, action } = await readJson(req);
+    const { stage, action, at } = await readJson(req);
+    // 主持人兩台裝置同時按、或連按兩下：用「按下時揭曉到第幾個」確認，避免一次揭曉兩個
+    if (Number.isInteger(at) && ['next', 'prev'].includes(action) && state.reveal[stage] !== at) {
+      fail(409, '畫面已經更新過了（可能是另一台裝置剛按過），請看一下目前進度再按');
+    }
     if (stage === 'revival') {
       if (state.phase !== 'revival_result') fail(409, '請先切換到「敗部復活結果公布」');
       const rows = revivalTally(state).rows;
@@ -494,6 +506,10 @@ const routes = {
       await commit(msg);
     } else if (stage === 'final') {
       if (state.phase !== 'final_result') fail(409, '請先切換到「複審開票」');
+      // 驟死賽進行中收回作品，評審手機上的驟死賽選項會對不上大螢幕；先結束或取消那一輪
+      if (['prev', 'reset'].includes(action) && state.final.runoffs.some((r) => r.status === 'open')) {
+        fail(409, '驟死賽進行中，不能收回作品。請先截止或取消這一輪驟死賽。');
+      }
       const order = workOrder();
       const total = order.length;
       const before = state.reveal.final;
@@ -561,21 +577,36 @@ const routes = {
     const { id, all } = await readJson(req);
     const ids = all ? Object.keys(state.pending) : [id];
     if (!ids.length || ids.some((x) => typeof x !== 'string' || !Object.hasOwn(state.pending, x))) fail(404, '找不到這筆申請');
-    const names = [];
+    // 先檢查完再一次改動：中途失敗時不會留下改了一半的資料
+    const plan = [];
+    const skipped = [];
+    let room = MAX_VOTERS - Object.keys(state.voters).length;
+    const taken = new Set(Object.values(state.voters).map((v) => v.name.toLowerCase()));
     for (const pid of ids) {
       const p = state.pending[pid];
+      if (p.target && state.voters[p.target]) { plan.push([pid, p]); continue; }
+      // 複審已截止：不再加入新評審（否則新人可以在驟死賽投票），只能核准換裝置
+      if (state.phase === 'final_result') { skipped.push(p.name); continue; }
+      // 新加入：名字被別人用走了（例如主持人自己用了同一個名字），保留申請讓主持人處理
+      if (taken.has(p.name.toLowerCase())) { skipped.push(p.name); continue; }
+      if (room <= 0) { skipped.push(p.name); continue; }
+      room -= 1;
+      taken.add(p.name.toLowerCase());
+      plan.push([pid, p]);
+    }
+    if (!plan.length) fail(409, skipped.length ? `無法核准「${skipped.join('、')}」：已經有同名評審、人數已達上限 ${MAX_VOTERS} 人，或投票已經結束。` : '找不到這筆申請');
+    const names = [];
+    for (const [pid, p] of plan) {
       delete state.pending[pid];
       if (p.target && state.voters[p.target]) {
         state.voters[p.target].tokenHash = p.tokenHash; // 舊裝置的憑證失效
         names.push(`${p.name}（換裝置）`);
       } else {
-        if (Object.keys(state.voters).length >= MAX_VOTERS) fail(409, `評審人數已達上限 ${MAX_VOTERS} 人`);
-        if (Object.values(state.voters).some((v) => sameName(v.name, p.name))) continue;
         state.voters[crypto.randomUUID()] = { name: p.name, tokenHash: p.tokenHash, joinedAt: now() };
         names.push(p.name);
       }
     }
-    await commit(`主持人核准：${names.join('、')}`);
+    await commit(`主持人核准：${names.join('、')}${skipped.length ? `（未核准：${skipped.join('、')}）` : ''}`);
     return publicState(null, true);
   },
 
@@ -634,7 +665,14 @@ const routes = {
 
   'POST /api/admin/reject': async (req) => {
     requireAdmin(req);
-    const { id } = await readJson(req);
+    const { id, all } = await readJson(req);
+    if (all) {
+      const n = Object.keys(state.pending).length;
+      if (!n) fail(404, '目前沒有申請');
+      state.pending = {};
+      await commit(`主持人拒絕了全部 ${n} 筆申請`);
+      return publicState(null, true);
+    }
     if (typeof id !== 'string' || !Object.hasOwn(state.pending, id)) fail(404, '找不到這筆申請');
     const p = state.pending[id];
     delete state.pending[id];
@@ -673,9 +711,13 @@ const routes = {
     const keepRevival = phaseAtLeast('revival_result') && state.revival.ballots[id];
     if (keepRevival) state.revival.ballots[id].name = v.name;
     else delete state.revival.ballots[id];
-    delete state.final.ballots[id];
+    // 複審截止後也一樣：已投的複審票保留，開票結果不變；投票進行中移除才刪除
+    const keepFinal = phaseAtLeast('final_result') && state.final.ballots[id];
+    if (keepFinal) state.final.ballots[id].name = v.name;
+    else delete state.final.ballots[id];
     for (const r of state.final.runoffs) if (r.status === 'open') delete r.ballots[id];
-    await commit(`主持人移除了 ${v.name}${keepRevival ? '（敗部復活票保留，結果不變）' : ' 與其選票'}`);
+    const kept = [keepRevival && '敗部復活票', keepFinal && '複審票'].filter(Boolean);
+    await commit(`主持人移除了 ${v.name}${kept.length ? `（已投的${kept.join('與')}保留，結果不變）` : ' 與其選票'}`);
     return publicState(null, true);
   },
 
@@ -714,7 +756,7 @@ const routes = {
     lines.push('');
     lines.push(['複審', '評審', ...fw.map((w) => w.title)].map(q).join(','));
     for (const [id, b] of Object.entries(state.final.ballots)) {
-      lines.push([q(''), q(state.voters[id]?.name ?? id), ...fw.map((w) => b.scores[w.id] ?? '')].join(','));
+      lines.push([q(''), q(state.voters[id]?.name ?? (b.name ? `${b.name}（已離開）` : id)), ...fw.map((w) => b.scores[w.id] ?? '')].join(','));
     }
     const t = finalTally(state);
     lines.push([q(''), q('總分'), ...fw.map((w) => t.rows.find((r) => r.id === w.id)?.total ?? 0)].join(','));
@@ -723,7 +765,7 @@ const routes = {
       const v = runoffVotes(r);
       lines.push('');
       lines.push([q(`驟死賽 第 ${i + 1} 輪`), q('評審'), ...r.ids.map((id) => q(fw.find((w) => w.id === id)?.title ?? id))].join(','));
-      for (const [vid, pick] of Object.entries(r.ballots)) lines.push([q(''), q(state.voters[vid]?.name ?? vid), ...r.ids.map((id) => (pick === id ? 1 : 0))].join(','));
+      for (const [vid, pick] of Object.entries(r.ballots)) lines.push([q(''), q(state.voters[vid]?.name ?? (state.final.ballots[vid]?.name ? `${state.final.ballots[vid].name}（已離開）` : vid)), ...r.ids.map((id) => (pick === id ? 1 : 0))].join(','));
       lines.push([q(''), q('得票'), ...r.ids.map((id) => v[id])].join(','));
     });
     return { __raw: '﻿' + lines.join('\r\n'), type: 'text/csv; charset=utf-8', filename: 'literary-award-votes.csv' };
@@ -733,7 +775,9 @@ const routes = {
 // ---- 靜態檔 ----
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json' };
 async function serveStatic(res, pathname) {
-  const rel = pathname === '/' ? 'index.html' : decodeURIComponent(pathname).replace(/^\/+/, '');
+  let rel;
+  // 網址編碼壞掉（例如 /%E0%A4%A）時 decodeURIComponent 會丟錯；以前這會讓整個伺服器當掉
+  try { rel = pathname === '/' ? 'index.html' : decodeURIComponent(pathname).replace(/^\/+/, ''); } catch { return send(res, 400, 'Bad request'); }
   const file = path.resolve(PUBLIC, rel);
   if (!file.startsWith(PUBLIC + path.sep)) return send(res, 404, 'Not found');
   try {
@@ -773,8 +817,16 @@ function setSecurityHeaders(res) {
 // 可選：前端放在 GitHub Pages 時，用 ALLOWED_ORIGINS 允許跨網域呼叫 API
 const ALLOWED = (process.env.ALLOWED_ORIGINS ?? '').split(',').map((s) => s.trim()).filter(Boolean);
 
-const server = http.createServer(async (req, res) => {
-  const url = new URL(req.url, 'http://x');
+const server = http.createServer((req, res) => {
+  // 任何一個請求出錯都只影響那個請求，不能讓整個網站停掉
+  handle(req, res).catch((e) => {
+    console.error('[request]', e);
+    try { if (!res.headersSent) send(res, 500, { error: '伺服器發生錯誤，請稍後再試' }); else res.end(); } catch { /* 連線已斷 */ }
+  });
+});
+async function handle(req, res) {
+  let url;
+  try { url = new URL(req.url, 'http://x'); } catch { return send(res, 400, 'Bad request'); }
   const origin = req.headers.origin;
   if (origin && ALLOWED.includes(origin)) {
     res.setHeader('access-control-allow-origin', origin);
@@ -811,6 +863,11 @@ const server = http.createServer(async (req, res) => {
     console.error(e);
     send(res, 500, { error: '伺服器發生錯誤，請稍後再試' });
   }
-});
+}
 
+// 最後一道防線：漏接的錯誤只記錄下來，網站繼續運作（活動進行中當掉的代價太高）
+process.on('unhandledRejection', (e) => console.error('[unhandledRejection]', e));
+process.on('uncaughtException', (e) => console.error('[uncaughtException]', e));
+
+server.on('error', (e) => { console.error('[server]', e); process.exit(1); });
 server.listen(PORT, () => console.log(`[server] http://localhost:${PORT}`));
