@@ -427,3 +427,29 @@ body.fs .qr-body img { width: 260px; height: 260px; }
 @keyframes cs-pop { 0% { transform: translateY(-8px) scale(.9); opacity: 0; } 60% { transform: scale(1.08); } }
 @media (prefers-reduced-motion: reduce) { .cs.new, .board .tv.bump { animation: none; } }
 .banner > span:last-child { white-space: nowrap; }
+
+/* ---- 驟死賽 ---- */
+.runoff { border-color: rgba(230,184,76,.55); }
+.ro-kicker { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 700; color: var(--gold); letter-spacing: .04em; }
+.ro-vs { font-family: var(--serif); font-weight: 900; font-size: clamp(22px, 4vw, 34px); margin: 8px 0; line-height: 1.35; }
+.ro-open { background: linear-gradient(90deg, rgba(230,184,76,.1), transparent); }
+.ro-wait { border-top: 1px solid var(--rule); }
+.ro-done { border-top: 1px solid var(--rule); }
+.ro-bars { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 8px; }
+.ro-bars li { display: grid; grid-template-columns: minmax(0, 14em) minmax(0, 1fr) auto auto; align-items: center; gap: 10px; }
+.ro-bars .t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 700; }
+.ro-bars .tr { height: 10px; background: var(--rule); border-radius: 5px; overflow: hidden; }
+.ro-bars .tr i { display: block; height: 100%; background: var(--text-4); border-radius: 5px; animation: ro-grow 1.2s var(--ease) both; }
+.ro-bars li.win .tr i { background: var(--gold); }
+.ro-bars li.win .t { color: var(--gold); }
+.ro-bars b { font-family: var(--display); font-size: 22px; }
+.ro-bars small { color: var(--text-3); font-size: 12px; }
+@keyframes ro-grow { from { width: 0 !important; } }
+.ro-pick { display: grid; gap: 10px; }
+.ro-pick button { display: flex; align-items: center; gap: 12px; padding: 14px 16px; border-radius: 8px; border: 1px solid var(--rule-strong); background: var(--panel-2); color: var(--text); text-align: left; cursor: pointer; font-size: 16px; font-weight: 700; }
+.ro-pick button .t { flex: 1; font-family: var(--serif); }
+.ro-pick button .box { width: 24px; height: 24px; border-radius: 50%; border: 2px solid var(--rule-strong); display: grid; place-items: center; font-size: 13px; flex-shrink: 0; }
+.ro-pick button[aria-checked="true"] { border-color: var(--gold); background: rgba(230,184,76,.12); }
+.ro-pick button[aria-checked="true"] .box { background: var(--gold); border-color: var(--gold); color: var(--ink); }
+@media (max-width: 560px) { .ro-bars li { grid-template-columns: minmax(0, 1fr) auto auto; } .ro-bars .tr { grid-column: 1 / -1; grid-row: 2; } }
+@media (prefers-reduced-motion: reduce) { .ro-bars .tr i { animation: none; } }

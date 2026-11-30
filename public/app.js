@@ -257,6 +257,9 @@ function phaseBanner() {
     final: ['複審點數制投票進行中', '#/vote', '前往投票 ›', 'blue'],
     final_result: ['複審開票中！排名即將揭曉', '#/results', '進入開票 ›', ''],
   }[S.phase];
+  if (S.phase === 'final_result' && S.final.runoff) {
+    return `<a class="banner blue" href="${S.me && !S.me.pending ? '#/vote' : '#/results'}"><span>驟死賽進行中：${S.final.runoff.ids.map((id) => q(workTitle(id))).join(' vs ')}</span><span>${S.me && !S.me.pending ? '前往投票 ›' : '看驟死賽 ›'}</span></a>`;
+  }
   if (!map) return '';
   return `<a class="banner ${map[3]}" href="${map[1]}"><span>${map[0]}</span><span>${map[2]}</span></a>`;
 }
@@ -313,7 +316,7 @@ function pageHome() {
           <li><b>參與人員：</b>全體現任社員或受邀之文學相關嘉賓。${S.settings.requireApproval ? '輸入名字後須經主持人核准才能投票。' : ''}沒參加敗部復活的人也可以參加複審，但每一輪投票開放後就不能再加入，請在投票開始前加入。</li>
           <li><b>敗部復活評審會：</b>於複審正式開始前半小時舉行。具敗部復活資格之作品，經與會者投票表決，凡獲得與會者二分之一（1/2）以上票數之作品即成功復活，進入正式複審；未達門檻者立即淘汰。每位與會者可以投給任意多部作品，也可以都不投。</li>
           <li><b>複審點數制：</b>作品共 N 部時，最高分為 N、最低 1 分，每個分數只能給一次（例如 ${fw.length} 部作品就是 ${fw.length}、${fw.length - 1}……1 分各一次）。</li>
-          <li><b>計分：</b>加總所有評審的分數，依總分排序。總分相同時，先比較拿到最高分的次數，再比較次高分的次數，依此類推；仍相同則並列。</li>
+          <li><b>計分：</b>加總所有評審的分數，依總分排序。總分相同的作品進行「驟死賽」：評審在同分作品中再選一部，得票多者勝；仍同票就再比一輪。</li>
         </ol></div>
       </div>
       <div class="panel">
@@ -359,7 +362,7 @@ function pageGuide() {
         ${step(3, '敗部復活投票', '勾選你認為應該復活的作品，可以複選，也可以都不選。按「送出選票」後會再讓你確認一次。截止前都可以修改。')}
         ${step(4, '閱讀作品', '敗部復活結果公布後，主持人會開放「閱讀作品」。打開上方的「閱讀作品」就能看到所有複審作品的全文（含復活作品），可以調整字級、切換紙本底色，用左右鍵翻頁。')}
         ${step(5, '複審點數制投票', '作品共 N 部時，給每部作品 N 到 1 分，每個分數只能用一次。點到已經用過的分數，兩部作品會自動互換。全部給完才能送出，送出前會列出你的分數讓你確認。')}
-        ${step(6, '看開票', '投票截止後，到「開票結果」看主持人逐一揭曉。')}
+        ${step(6, '看開票', '投票截止後，到「開票結果」看主持人逐一揭曉。如果有作品同分，手機會出現「驟死賽」選票，請在同分作品中選一部。')}
       </ol>
       <div class="panel-body g-tip"><b>換手機了？</b>在新手機輸入原本的名字，主持人核准後就會接回你的身分和已經投的票，舊手機會自動登出。<br><b>沒送出就關掉了？</b>還沒送出的勾選與分數會存在這支手機上，重新打開還在。</div>
     </section>
@@ -383,7 +386,7 @@ function pageGuide() {
       <div class="panel-body rules"><ol>
         <li><b>敗部復活：</b>得票達與會者二分之一以上（含本數）即復活，例如 10 人需 5 票。主持人可改成「超過二分之一」。與會人數預設為實際投票人數。</li>
         <li><b>複審：</b>加總所有評審的分數，依總分排序。</li>
-        <li><b>同分：</b>先比拿到最高分的次數，再比次高分的次數，依此類推；全部相同則並列。</li>
+        <li><b>同分：</b>總分相同的作品拿出來進行驟死賽。每位評審在同分作品中選一部，得票多的名次在前；同票就再比一輪，直到分出高下。</li>
       </ol></div>
     </section>
 
@@ -590,6 +593,7 @@ function pageVote() {
   else if (S.phase === 'revival_result') body = emptyBox('敗部復活投票已截止', '結果已公布，請等待主持人開放複審投票。', '<a class="btn btn-ghost" href="#/results">看敗部復活結果</a>');
   else if (S.phase === 'reading') body = emptyBox('現在是閱讀作品時間', '複審投票開始前，請先好好讀完每一部複審作品。主持人開放複審投票後，選票會自動出現在這裡。', '<a class="btn btn-gold" href="#/read">開始閱讀作品</a>');
   else if (S.phase === 'final') body = finalBallot();
+  else if (S.final.runoff) body = runoffBallot();
   else body = emptyBox('複審投票已截止', '開票中！', '<a class="btn btn-gold" href="#/results">進入開票</a>');
   main.innerHTML = `<div class="stack">
     <section class="hero" style="grid-template-columns:1fr">
@@ -600,6 +604,7 @@ function pageVote() {
     ${body}
   </div>`;
   bindVote();
+  bindRunoff();
 }
 
 function emptyBox(title, text, action = '') {
@@ -785,26 +790,7 @@ function bindVote() {
 // ---------- 開票 ----------
 // 開票節奏由主持人後台控制：伺服器只送出已揭曉的作品／已開出的選票。
 // 頁面重建時先畫上一個進度、下一格再畫新進度，讓排名換位與長條有動畫。
-const prevView = { finalKey: '', finalStep: 0, revivalKey: '', revivalStep: 0 };
-
-function tallyPartial(works, ballots) {
-  const n = works.length;
-  const rows = works.map((w) => {
-    const counts = Array(n + 1).fill(0);
-    let total = 0;
-    for (const b of ballots) { const s = b.scores[w.id]; if (s) { total += s; counts[s]++; } }
-    return { id: w.id, title: w.title, revived: w.revived, total, counts };
-  });
-  const cmp = (a, b) => {
-    if (b.total !== a.total) return b.total - a.total;
-    for (let s = n; s >= 1; s--) if (b.counts[s] !== a.counts[s]) return b.counts[s] - a.counts[s];
-    return 0;
-  };
-  rows.sort((a, b) => cmp(a, b) || a.title.localeCompare(b.title, 'zh-Hant'));
-  let rank = 0;
-  rows.forEach((r, i) => { if (i === 0 || cmp(rows[i - 1], r) !== 0) rank = i + 1; r.rank = rank; r.tied = rows.filter((x) => cmp(x, r) === 0).length > 1; });
-  return rows;
-}
+const prevView = { finalKey: '', finalStep: 0, revivalKey: '', revivalStep: 0, runoffKey: '', runoffs: 0 };
 
 function revivalResultHtml() {
   const rv = S.revival;
@@ -872,7 +858,7 @@ function pageResults() {
       <p class="lead">敗部復活由主持人逐部揭曉；複審由主持人一次開一部作品，逐一加上每位評審的分數，排名即時變動。</p></div>
     </section>
     ${votingProgress()}
-    ${revivalFirst ? revivalResultHtml() + finalHtml : finalHtml + revivalResultHtml()}
+    ${revivalFirst ? revivalResultHtml() + finalHtml : runoffHtml() + finalHtml + revivalResultHtml()}
   </div>`;
 
   main.querySelector('#sfxBtn')?.addEventListener('click', () => { sfx.toggle(); if (sfx.on) sfx.play('tick'); lastSig = ''; render(true); });
@@ -897,6 +883,15 @@ function pageResults() {
   }));
 
   main.querySelector('#posterBtn')?.addEventListener('click', makePoster);
+
+  // 驟死賽公布時：音效；第一名因此確定時放彩帶
+  const roCount = S.final.runoffs?.length ?? 0;
+  if (prevView.runoffKey === rvKey && roCount > prevView.runoffs && S.phase === 'final_result') {
+    sfx.play('yes');
+    const champs = (S.final.tally?.rows ?? []).filter((r) => r.rank === 1);
+    if (champs.length === 1 && champs[0].byRunoff) setTimeout(() => confetti(), 500);
+  }
+  prevView.runoffKey = rvKey; prevView.runoffs = roCount;
   if (t) drawBoard(true);
 }
 
@@ -968,6 +963,73 @@ function votingProgress() {
   </section>`;
 }
 
+// ---------- 驟死賽 ----------
+function workTitle(id) { return S.final.works.find((w) => w.id === id)?.title ?? id; }
+function runoffHtml() {
+  const f = S.final;
+  if (S.phase !== 'final_result' || f.revealed < f.total || fx.cur) return '';
+  const open = f.runoff;
+  const done = f.runoffs ?? [];
+  const waiting = open ? [] : (f.tally?.ties ?? []);
+  if (!open && !done.length && !waiting.length) return '';
+  const names = (ids) => ids.map((id) => q(workTitle(id))).join(' vs ');
+  return `<section class="panel runoff">
+    <div class="panel-head"><h2 class="panel-title gold">驟死賽</h2><span class="hint">總分相同的作品，由評審再選一次決定名次</span></div>
+    ${open ? `<div class="panel-body ro-open">
+      <p class="ro-kicker"><span class="dot pulse"></span>第 ${open.round} 輪進行中・第 ${open.rank} 名同分 ${open.total} 分</p>
+      <p class="ro-vs">${names(open.ids)}</p>
+      <p class="muted">請評審在手機的「我要投票」選出一部。已投 <b class="num" style="color:var(--text);font-size:20px">${open.ballots}</b> / ${S.voters.length} 人</p>
+      ${open.voted ? `<div class="voters" style="margin-top:8px">${S.voters.map((v) => `<span class="voter ${open.voted.includes(v.name) ? 'voted' : 'not-voted'}">${open.voted.includes(v.name) ? '✓ ' : ''}${esc(v.name)}</span>`).join('')}</div>` : ''}
+    </div>` : ''}
+    ${waiting.map((t) => `<div class="panel-body ro-wait"><span class="chip chip-red">第 ${t.rank} 名同分</span> ${names(t.ids)}　<span class="muted">${t.total} 分・等待主持人開始驟死賽</span></div>`).join('')}
+    ${[...done].reverse().map((r) => {
+      const max = Math.max(1, ...Object.values(r.votes));
+      const top = Math.max(...Object.values(r.votes));
+      const winners = r.ids.filter((id) => r.votes[id] === top);
+      return `<div class="panel-body ro-done">
+        <p class="ro-kicker">第 ${r.round} 輪結果・第 ${r.rank} 名同分 ${r.total} 分・${r.ballots} 人投票</p>
+        <ul class="ro-bars">${[...r.ids].sort((a, b) => r.votes[b] - r.votes[a]).map((id) => `<li class="${winners.length === 1 && id === winners[0] ? 'win' : ''}"><span class="t">${q(workTitle(id))}</span><span class="tr"><i style="width:${(r.votes[id] / max) * 100}%"></i></span><b class="num">${r.votes[id]}</b><small>票</small></li>`).join('')}</ul>
+        <p class="small" style="margin-top:6px">${winners.length === 1 ? `${q(workTitle(winners[0]))} 勝出` : '仍然同票，需要再比一輪'}</p>
+      </div>`;
+    }).join('')}
+  </section>`;
+}
+
+function runoffBallot() {
+  const r = S.final.runoff;
+  const pick = draft.runoff?.round === r.round ? draft.runoff.pick : r.mine;
+  return `<section class="panel runoff">
+    <div class="panel-head"><h2 class="panel-title gold">驟死賽 第 ${r.round} 輪</h2><span class="hint">第 ${r.rank} 名同分 ${r.total} 分，請選出你認為應該勝出的一部</span></div>
+    <div class="panel-body">
+      <div class="ro-pick" role="radiogroup" aria-label="驟死賽選票">${r.ids.map((id) => `<button type="button" role="radio" data-ro="${id}" aria-checked="${pick === id}"><span class="box" aria-hidden="true">${pick === id ? '✓' : ''}</span><span class="t">${q(workTitle(id))}</span><a class="read-link" href="#/read/${encodeURIComponent(id)}">全文</a></button>`).join('')}</div>
+      <div class="row" style="margin-top:16px;justify-content:space-between"><span class="muted small">${r.mine ? `你已投給 ${q(workTitle(r.mine))}，主持人截止前可以修改。` : '還沒投票'}</span>
+      <button class="btn btn-gold" id="submitRunoff" ${pick && pick !== r.mine ? '' : 'disabled'}>${r.mine ? '修改選票' : '送出選票'}</button></div>
+    </div>
+  </section>`;
+}
+
+function bindRunoff() {
+  const r = S.final.runoff;
+  if (!r) return;
+  main.querySelectorAll('[data-ro]').forEach((b) => b.addEventListener('click', (e) => {
+    if (e.target.closest('a')) return;
+    draft.runoff = { round: r.round, pick: b.dataset.ro };
+    lastSig = ''; render(true);
+  }));
+  main.querySelector('#submitRunoff')?.addEventListener('click', async (e) => {
+    const pick = draft.runoff?.round === r.round ? draft.runoff.pick : null;
+    if (!pick) return;
+    if (!(await confirmDialog({ title: '確認驟死賽選票', body: `你要投給 ${q(workTitle(pick))} 嗎？主持人截止前都可以修改。`, ok: '確認送出' }))) return;
+    e.target.disabled = true;
+    try {
+      S = await api('/api/runoff', { method: 'POST', body: { pick } });
+      draft.runoff = null;
+      lastSig = ''; render(true);
+      toast('已送出驟死賽選票');
+    } catch (err) { toast(err.message, true); e.target.disabled = false; }
+  });
+}
+
 // ---------- 複審逐部開票動畫 ----------
 // 主持人每開一部作品，大家的畫面會每 3 秒加上一位評審的分數，排名跟著即時換位。
 // 動畫狀態放在頁面之外，畫面重畫時能接著播。
@@ -1028,17 +1090,20 @@ function drawBoard(instant = false) {
     const r = counts(w, w.id === st.cur ? f.detail.slice(0, st.step) : f.detail);
     return { id: w.id, title: w.title, total: r.total, counts: r.c };
   });
-  const cmp = (a, b) => {
-    if (b.total !== a.total) return b.total - a.total;
-    for (let x = n; x >= 1; x--) if (b.counts[x] !== a.counts[x]) return b.counts[x] - a.counts[x];
-    return 0;
-  };
-  rows.sort((a, b) => cmp(a, b) || a.title.localeCompare(b.title, 'zh-Hant'));
-  let rank = 0;
-  rows.forEach((r, i) => { if (i === 0 || cmp(rows[i - 1], r) !== 0) rank = i + 1; r.rank = rank; r.tied = rows.filter((x) => cmp(x, r) === 0).length > 1; });
+  const cmp = (a, b) => b.total - a.total;
+  const allDone = st.done.size === f.total && !st.cur;
+  // 全部開完後採用伺服器的名次（含驟死賽結果）；開票中只依總分，同分暫列同名次
+  const srv = allDone && f.tally ? new Map(f.tally.rows.map((r, i) => [r.id, { ...r, i }])) : null;
+  if (srv) {
+    rows.forEach((r) => { const x = srv.get(r.id); r.rank = x?.rank ?? 0; r.tied = Boolean(x?.tied); r.byRunoff = Boolean(x?.byRunoff); r.i = x?.i ?? 0; });
+    rows.sort((a, b) => a.i - b.i);
+  } else {
+    rows.sort((a, b) => cmp(a, b) || a.title.localeCompare(b.title, 'zh-Hant'));
+    let rank = 0;
+    rows.forEach((r, i) => { if (i === 0 || cmp(rows[i - 1], r) !== 0) rank = i + 1; r.rank = rank; r.tied = rows.filter((x) => cmp(x, r) === 0).length > 1; });
+  }
   const hidden = f.works.filter((w) => !rows.some((r) => r.id === w.id)).map((w) => ({ id: w.id, hidden: true }));
   const maxTotal = Math.max(1, f.ballots * n);
-  const allDone = st.done.size === f.total && !st.cur;
   [...rows, ...hidden].forEach((r, i) => {
     const li = board.querySelector(`li[data-id="${r.id}"]`);
     if (!li) return;
@@ -1050,7 +1115,7 @@ function drawBoard(instant = false) {
     const bar = li.querySelector('.track i');
     bar.style.transition = instant ? 'none' : '';
     bar.style.width = `${r.hidden ? 0 : (r.total / maxTotal) * 100}%`;
-    li.querySelector('.tiechip').innerHTML = allDone && r.tied ? ' <span class="chip chip-red">並列</span>' : '';
+    li.querySelector('.tiechip').innerHTML = allDone && r.tied ? ' <span class="chip chip-red">同分・待驟死賽</span>' : allDone && r.byRunoff ? ' <span class="chip chip-gold">驟死賽</span>' : '';
   });
   if (!instant) {
     const cur = board.querySelector('li.counting .tv');
@@ -1078,7 +1143,10 @@ function drawBoard(instant = false) {
     msg.innerHTML = last ? `${q(last.title)} 總分 <b class="num">${last.total}</b> 分，目前第 ${last.rank} 名　<span class="left">還剩 <b class="num">${f.total - opened}</b> 部</span>` : '';
   } else {
     const champ = rows.filter((r) => r.rank === 1);
-    msg.innerHTML = `全部 ${f.total} 部作品開票完畢！第一名：${champ.map((r) => q(r.title)).join('、')}${champ.length > 1 ? '（並列）' : ''}`;
+    const ties = f.tally?.ties ?? [];
+    msg.innerHTML = champ.length > 1
+      ? `全部 ${f.total} 部作品開票完畢！第一名同分：${champ.map((r) => q(r.title)).join('、')}，進行驟死賽`
+      : `全部 ${f.total} 部作品開票完畢！第一名：${champ.map((r) => q(r.title)).join('、')}${ties.length ? `　<span class="left">還有 ${ties.length} 組同分待驟死賽</span>` : ''}`;
   }
 }
 
@@ -1150,6 +1218,7 @@ function pageAdmin() {
 
     ${approvalPanel(a)}
     ${revealPanel(a)}
+    ${runoffAdminPanel(a)}
 
     <section class="panel">
       <div class="panel-head"><h2 class="panel-title red">階段控制</h2><span class="hint">切換後所有人的畫面會即時更新</span></div>
@@ -1164,11 +1233,12 @@ function pageAdmin() {
         <div class="panel-head"><h2 class="panel-title gold">敗部復活</h2><span class="hint">已投 ${rv.ballots} 人</span></div>
         <div class="panel-body">
           <label class="label" for="att">與會人數</label>
-          <div class="row"><input class="field" id="att" type="number" min="1" inputmode="numeric" style="max-width:140px" value="${a.settings.attendees ?? ''}" placeholder="${rv.ballots}" />
-          <button class="btn btn-ghost btn-sm" id="saveAtt">儲存</button><button class="btn btn-ghost btn-sm" id="autoAtt">改回依投票人數</button></div>
+          <div class="row"><input class="field" id="att" type="number" min="1" inputmode="numeric" style="max-width:140px" value="${a.settings.attendees ?? ''}" placeholder="${rv.ballots}" ${a.revivalLocked ? 'disabled' : ''} />
+          <button class="btn btn-ghost btn-sm" id="saveAtt" ${a.revivalLocked ? 'disabled' : ''}>儲存</button><button class="btn btn-ghost btn-sm" id="autoAtt" ${a.revivalLocked ? 'disabled' : ''}>改回依投票人數</button></div>
+          ${a.revivalLocked ? '<p class="small" style="margin-top:6px"><span class="chip chip-gold">結果已鎖定</span> 敗部復活結果已經公布，門檻、與會人數與票數都不會再變動；之後有評審離開或被移除，他的復活票仍然算數。</p>' : ''}
           <p class="hint" style="margin-top:4px">留空＝以實際投票人數（${rv.ballots}）當作與會人數。目前以 ${rv.attendees} 人計算。</p>
           <p class="label" style="margin-top:16px">復活門檻</p>
-          <div class="seg" role="group" aria-label="復活門檻"><button data-th="gte" aria-pressed="${a.settings.threshold === 'gte'}">達二分之一（≥）</button><button data-th="gt" aria-pressed="${a.settings.threshold === 'gt'}">超過二分之一（&gt;）</button></div>
+          <div class="seg" role="group" aria-label="復活門檻"><button data-th="gte" aria-pressed="${a.settings.threshold === 'gte'}" ${a.revivalLocked ? 'disabled' : ''}>達二分之一（≥）</button><button data-th="gt" aria-pressed="${a.settings.threshold === 'gt'}" ${a.revivalLocked ? 'disabled' : ''}>超過二分之一（&gt;）</button></div>
           <p class="hint" style="margin-top:4px">「以上」依法規慣例含本數，預設為「達二分之一」。目前需 <b>${rv.need}</b> 票。</p>
           <ul class="rv" style="margin:12px -16px -16px;border-top:1px solid var(--rule)">${(rv.rows ?? []).map((r) => `<li class="${r.revived ? 'yes' : ''}"><span>${q(r.title)} ${r.revived ? '<span class="chip chip-gold">將復活</span>' : ''}</span><span class="v">${r.votes}</span></li>`).join('')}</ul>
         </div>
@@ -1225,6 +1295,35 @@ function pageAdmin() {
     </section>
   </div>`;
   bindAdmin();
+}
+
+// 驟死賽控制：全部作品開完後，同分的作品可以拿出來讓評審再投一次
+function runoffAdminPanel(a) {
+  const f = a.final;
+  if (a.phase !== 'final_result' || (a.reveal?.final ?? 0) < f.total) return '';
+  const ties = f.tally?.ties ?? [];
+  const open = f.runoff;
+  const done = f.runoffs ?? [];
+  if (!open && !ties.length && !done.length) return '';
+  const title = (id) => q(f.works.find((w) => w.id === id)?.title ?? id);
+  let body;
+  if (open) {
+    const left = a.voters.filter((v) => !open.voted?.includes(v.name));
+    body = `<div class="panel-body">
+      <p><b>第 ${open.round} 輪進行中</b>：${open.ids.map(title).join(' vs ')}（第 ${open.rank} 名同分 ${open.total} 分）</p>
+      <p style="margin-top:6px">已投 <b class="num" style="font-size:20px">${open.ballots}</b> / ${a.voters.length} 人${left.length ? `　<span class="small" style="color:#FF8A96">還沒投：${left.map((v) => esc(v.name)).join('、')}</span>` : '　<span class="chip chip-ok">全員已投</span>'}</p>
+      <p class="hint" style="margin-top:6px">評審在手機的「我要投票」選一部。截止前不會公開票數。評審人數是偶數時可能再次同票，可以再比一輪。</p>
+      <div class="row" style="margin-top:12px"><button class="btn btn-ghost btn-sm" data-ro-act="cancel">取消這一輪</button><button class="btn btn-danger" data-ro-act="close">截止並公布</button></div>
+    </div>`;
+  } else {
+    body = `${ties.length ? `<ul class="works">${ties.map((t) => `<li><span class="t"><span class="chip chip-red">第 ${t.rank} 名同分</span> ${t.ids.map(title).join('、')} <span class="hint">${t.total} 分</span></span><button class="btn btn-gold btn-sm" data-ro-start="${t.ids.join(',')}">開始驟死賽</button></li>`).join('')}</ul>`
+      : '<div class="panel-body"><span class="chip chip-ok">已經沒有同分</span> 名次全部確定，可以下載結果公告圖。</div>'}
+      ${done.length ? `<div class="panel-body"><button class="btn btn-ghost btn-sm" data-ro-act="undo">收回上一輪驟死賽結果</button></div>` : ''}`;
+  }
+  return `<section class="panel" style="border-color:rgba(230,184,76,.6)">
+    <div class="panel-head"><h2 class="panel-title gold">驟死賽</h2><span class="hint">總分相同的作品由評審再投一次，得票多者勝</span></div>
+    ${body}
+  </section>`;
 }
 
 // 主持人也要投票＋閱讀作品狀態
@@ -1353,6 +1452,16 @@ function bindAdmin() {
   main.querySelectorAll('[data-reject]').forEach((b) => b.addEventListener('click', async () => {
     if (await confirmDialog({ title: '拒絕申請', body: `要拒絕「${esc(b.dataset.name)}」的申請嗎？`, ok: '拒絕', danger: true })) adminCall('/api/admin/reject', { id: b.dataset.reject }, '已拒絕');
   }));
+  main.querySelectorAll('[data-ro-start]').forEach((b) => b.addEventListener('click', async () => {
+    const ids = b.dataset.roStart.split(',');
+    const names = ids.map((id) => q(A.final.works.find((w) => w.id === id)?.title ?? id)).join('、');
+    if (await confirmDialog({ title: '開始驟死賽', body: `要讓評審在 ${names} 之中選一部嗎？所有評審的手機會出現驟死賽選票。`, ok: '開始驟死賽' })) adminCall('/api/admin/runoff', { action: 'start', ids }, '驟死賽開始');
+  }));
+  main.querySelectorAll('[data-ro-act]').forEach((b) => b.addEventListener('click', async () => {
+    const action = b.dataset.roAct;
+    const text = { close: ['截止並公布', '要截止這一輪驟死賽並公布票數嗎？'], cancel: ['取消這一輪', '要取消這一輪驟死賽嗎？已投的驟死賽票會作廢。'], undo: ['收回結果', '要收回上一輪驟死賽的結果嗎？名次會回到同分狀態。'] }[action];
+    if (await confirmDialog({ title: text[0], body: text[1], ok: text[0], danger: action !== 'close' })) adminCall('/api/admin/runoff', { action }, action === 'close' ? '已公布驟死賽結果' : '已完成');
+  }));
   main.querySelector('#selfJoin')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     const btn = e.target.querySelector('button');
@@ -1414,7 +1523,9 @@ function bindAdmin() {
     adminCall('/api/admin/settings', { title }, '已儲存');
   });
   main.querySelectorAll('[data-del]').forEach((b) => b.addEventListener('click', async () => {
-    if (await confirmDialog({ title: '移除評審', body: `要移除「${esc(b.dataset.name)}」嗎？他的敗部復活與複審選票也會一起刪除。`, ok: '移除評審', danger: true })) {
+    const keep = A.phases.findIndex((x) => x.id === A.phase) >= A.phases.findIndex((x) => x.id === 'revival_result');
+    const what = keep ? '他已投的敗部復活票會保留（復活結果不變），複審選票會刪除。' : '他的敗部復活與複審選票也會一起刪除。';
+    if (await confirmDialog({ title: '移除評審', body: `要移除「${esc(b.dataset.name)}」嗎？${what}`, ok: '移除評審', danger: true })) {
       adminCall('/api/admin/voter/delete', { id: b.dataset.del }, '已移除');
     }
   }));

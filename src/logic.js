@@ -49,12 +49,58 @@ export function validateScores(scores, works) {
 }
 
 /**
+ * 驟死賽：只算已截止的那一輪，每位評審在同分作品中選一部，得票多者名次在前。
+ * 回傳同一組作品最後一輪已截止的驟死賽（沒有就回傳 null）。
+ */
+const groupKey = (ids) => [...ids].sort().join('|');
+function closedRunoff(runoffs, ids) {
+  const key = groupKey(ids);
+  return [...runoffs].reverse().find((r) => r.status === 'closed' && groupKey(r.ids) === key) ?? null;
+}
+export function runoffVotes(r) {
+  const votes = Object.fromEntries(r.ids.map((id) => [id, 0]));
+  for (const v of Object.values(r.ballots)) if (Object.hasOwn(votes, v)) votes[v] += 1;
+  return votes;
+}
+
+/** 依總分排序；總分相同的作品依驟死賽結果決定先後，仍然相同就並列（需要再一輪驟死賽）。 */
+function resolveTiers(rows, runoffs, byTotal = true) {
+  // 先依總分（或驟死賽票數）分組
+  const value = byTotal ? (r) => r.total : null;
+  const groups = [];
+  for (const r of rows) {
+    const last = groups[groups.length - 1];
+    if (last && value(last[0]) === value(r)) last.push(r); else groups.push([r]);
+  }
+  const tiers = [];
+  for (const g of groups) tiers.push(...resolveGroup(g, runoffs));
+  return tiers;
+}
+function resolveGroup(group, runoffs) {
+  if (group.length < 2) return [group];
+  const ro = closedRunoff(runoffs, group.map((r) => r.id));
+  if (!ro) return [group];
+  const votes = runoffVotes(ro);
+  const sorted = [...group].sort((a, b) => votes[b.id] - votes[a.id] || a.title.localeCompare(b.title, 'zh-Hant'));
+  const sub = [];
+  for (const r of sorted) {
+    r.runoffVotes = [...(r.runoffVotes ?? []), votes[r.id]];
+    const last = sub[sub.length - 1];
+    if (last && votes[last[0].id] === votes[r.id]) last.push(r); else sub.push([r]);
+  }
+  // 驟死賽之後還是同票的，再看有沒有針對這幾部的下一輪
+  return sub.flatMap((g) => (g.length > 1 && g.length < group.length ? resolveGroup(g, runoffs) : [g]));
+}
+
+/**
  * 複審計分：總分高者在前。
- * 同分時依序比較「拿到最高分 N 的次數」、「拿到 N-1 的次數」……；全部相同才並列。
+ * 總分相同時不再比較其他數字，而是把同分作品拿出來進行「驟死賽」，由評審再投一次決定先後；
+ * 驟死賽仍同票就並列，可再進行下一輪。
  */
 export function finalTally(state, ballotList = Object.values(state.final.ballots)) {
   const works = finalWorks(state);
   const n = works.length;
+  const runoffs = state.final.runoffs ?? [];
   const rows = works.map((w) => {
     const counts = Array(n + 1).fill(0);
     let total = 0;
@@ -64,19 +110,19 @@ export function finalTally(state, ballotList = Object.values(state.final.ballots
     }
     return { id: w.id, title: w.title, revived: w.revived, total, counts };
   });
-  const cmp = (a, b) => {
-    if (b.total !== a.total) return b.total - a.total;
-    for (let s = n; s >= 1; s--) if (b.counts[s] !== a.counts[s]) return b.counts[s] - a.counts[s];
-    return 0;
-  };
-  rows.sort((a, b) => cmp(a, b) || a.title.localeCompare(b.title, 'zh-Hant'));
-  let rank = 0;
-  rows.forEach((r, i) => {
-    if (i === 0 || cmp(rows[i - 1], r) !== 0) rank = i + 1;
-    r.rank = rank;
-    const sameTotal = rows.filter((x) => x.total === r.total).length > 1;
-    r.tiebreak = sameTotal && rows.filter((x) => cmp(x, r) === 0).length === 1;
-    r.tied = rows.filter((x) => cmp(x, r) === 0).length > 1;
-  });
-  return { works: n, ballots: ballotList.length, max: ballotList.length * n, rows };
+  rows.sort((a, b) => b.total - a.total || a.title.localeCompare(b.title, 'zh-Hant'));
+  const tiers = resolveTiers(rows, runoffs);
+  const ordered = [];
+  const ties = [];
+  for (const tier of tiers) {
+    const rank = ordered.length + 1;
+    for (const r of tier) {
+      r.rank = rank;
+      r.tied = tier.length > 1;
+      r.byRunoff = Boolean(r.runoffVotes);
+      ordered.push(r);
+    }
+    if (tier.length > 1) ties.push({ rank, ids: tier.map((r) => r.id), total: tier[0].total });
+  }
+  return { works: n, ballots: ballotList.length, max: ballotList.length * n, rows: ordered, ties };
 }
