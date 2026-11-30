@@ -13,6 +13,7 @@ import { createAdminAuth, createRateLimiter, cleanText, csvCell, shuffledOrder, 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PUBLIC = path.join(ROOT, 'public');
 const PORT = Number(process.env.PORT ?? 8080);
+const DATA_DIR = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : path.join(ROOT, 'data');
 
 let ADMIN_PASSWORD = process.env.ADMIN_PASSWORD ?? '';
 if (!ADMIN_PASSWORD) {
@@ -58,7 +59,7 @@ async function loadTexts() {
   try {
     const raw = process.env.WORK_TEXTS
       ? zlib.gunzipSync(Buffer.from(process.env.WORK_TEXTS, 'base64')).toString('utf8')
-      : await fs.readFile(path.join(ROOT, 'data', 'texts.json'), 'utf8');
+      : await fs.readFile(path.join(DATA_DIR, 'texts.json'), 'utf8');
     const data = JSON.parse(raw);
     return new Map(Object.entries(data).map(([t, v]) => [normTitle(t), {
       body: String(v?.body ?? ''),
@@ -74,7 +75,7 @@ console.log(`[texts] 已載入 ${TEXTS.size} 篇作品全文`);
 
 const store = await createStore({
   databaseUrl: process.env.DATABASE_URL,
-  file: path.join(ROOT, 'data', 'state.json'),
+  file: path.join(DATA_DIR, 'state.json'),
 });
 
 const sha = (s) => crypto.createHash('sha256').update(s).digest('hex');
@@ -85,7 +86,7 @@ function freshState() {
     version: 1,
     title: '第七屆模擬文學獎・複審',
     phase: 'waiting',
-    settings: { threshold: 'gte', attendees: null, publicNames: true, showVoted: true, liveFinal: false, requireApproval: true },
+    settings: { threshold: 'gte', attendees: null, publicNames: true, showVoted: true, liveFinal: false, requireApproval: true, namedDefault: true },
     works: {
       finalist: FINALISTS.map((title, i) => ({ id: `f${i + 1}`, title })),
       revival: REVIVAL.map((title, i) => ({ id: `r${i + 1}`, title })),
@@ -100,14 +101,28 @@ function freshState() {
   };
 }
 
-let state = (await store.load()) ?? freshState();
-state.reveal ??= { revival: 0, final: 0 };
-state.secret ??= crypto.randomBytes(16).toString('hex');
-state.pending ??= {};
-state.final.runoffs ??= [];
-state.settings.requireApproval ??= true;
-// 評審改為預設實名：開票明細顯示名字、公開誰已投票（只套用一次，之後依主持人設定）
-if (!state.settings.namedDefault) { state.settings.publicNames = true; state.settings.showVoted ??= true; state.settings.namedDefault = true; }
+// 舊版資料或舊備份可能少了新欄位：讀進來時補齊，避免還原舊備份後出錯
+function normalize(s) {
+  const base = freshState();
+  s.settings = { ...base.settings, ...s.settings, namedDefault: true };
+  s.works ??= base.works;
+  s.voters ??= {};
+  s.pending ??= {};
+  s.revival = { ...base.revival, ...s.revival };
+  s.final = { ...base.final, ...s.final };
+  s.final.runoffs ??= [];
+  s.reveal = { ...base.reveal, ...s.reveal };
+  s.log ??= [];
+  s.secret ??= base.secret;
+  s.version ??= 1;
+  if (!PHASES.includes(s.phase)) s.phase = 'waiting';
+  return s;
+}
+const loaded = await store.load();
+// 評審改為預設實名：舊資料只在第一次升級時套用一次，之後依主持人設定
+const needNamed = loaded && !loaded.settings?.namedDefault;
+let state = loaded ? normalize(loaded) : freshState();
+if (needNamed) { state.settings.publicNames = true; state.settings.showVoted = true; }
 console.log(`[store] ${store.kind}`);
 
 // ---- 寫入：一次一筆，依序存檔 ----
@@ -438,8 +453,14 @@ const routes = {
     const before = finalWorks(state).map((w) => w.id).join();
     const prev = state.phase;
     state.phase = phase;
-    if (phase === 'revival_result' && prev !== phase) state.reveal.revival = 0;
-    if (phase === 'final_result' && prev !== phase) state.reveal.final = 0;
+    // 從前面的階段進來才重新揭曉；從後面的階段退回來時保留已揭曉的進度（避免結果被「收回」）
+    const from = PHASES.indexOf(prev);
+    if (phase === 'revival_result' && from < PHASES.indexOf('revival_result')) state.reveal.revival = 0;
+    if (phase === 'final_result' && from < PHASES.indexOf('final_result')) state.reveal.final = 0;
+    // 重新開放敗部復活投票＝重投：已離開評審留下的復活票不再保留，避免本人重新加入後重複計票
+    if (PHASES.indexOf(phase) <= PHASES.indexOf('revival')) {
+      for (const id of Object.keys(state.revival.ballots)) if (!state.voters[id]) delete state.revival.ballots[id];
+    }
     // 驟死賽只在複審開票階段進行；離開就取消進行中的那一輪，重新開放複審投票則全部作廢
     if (phase !== 'final_result') state.final.runoffs = state.final.runoffs.filter((r) => r.status === 'closed');
     if (PHASES.indexOf(phase) <= PHASES.indexOf('final')) state.final.runoffs = [];
@@ -598,6 +619,8 @@ const routes = {
     requireAdmin(req);
     const current = voterFrom(req);
     if (current) return { token: null, name: state.voters[current].name, state: publicState(null, true) };
+    const stalePending = pendingFrom(req);
+    if (stalePending) delete state.pending[stalePending];  // 這台裝置之前送出的申請不再需要
     if (state.phase === 'final_result') fail(409, '投票已經結束，不能再加入評審');
     const { name } = await readJson(req);
     const n = cleanText(name, 20) || '主持人';
@@ -626,9 +649,7 @@ const routes = {
     if (!snap?.data?.works || !snap.data.voters) fail(404, '找不到這份備份');
     await backup('還原備份之前');
     const version = state.version;
-    state = { ...freshState(), ...snap.data, version };
-    state.pending ??= {};
-    state.reveal ??= { revival: 0, final: 0 };
+    state = normalize({ ...structuredClone(snap.data), version });
     await commit(`主持人還原了 ${new Date(snap.at).toLocaleString('zh-TW', { timeZone: 'Asia/Taipei', hour12: false })} 的備份（${snap.label}）`);
     return publicState(null, true);
   },
