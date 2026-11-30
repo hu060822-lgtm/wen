@@ -71,7 +71,7 @@ function confirmDialog({ title, body, ok = '確認', danger = false }) {
     bg.className = 'modal-bg';
     bg.innerHTML = `<div class="panel modal" role="dialog" aria-modal="true" aria-label="${esc(title)}">
       <div class="panel-head"><h2 class="panel-title ${danger ? 'red' : ''}">${esc(title)}</h2></div>
-      <div class="panel-body"><p>${body}</p>
+      <div class="panel-body"><div class="modal-text">${body}</div>
         <div class="row" style="justify-content:flex-end;margin-top:16px">
           <button class="btn btn-ghost" data-v="0">取消</button>
           <button class="btn ${danger ? 'btn-danger' : 'btn-primary'}" data-v="1">${esc(ok)}</button>
@@ -231,9 +231,9 @@ function render(force = false) {
   lastSig = sig;
   pendingRender = false;
   const r = route();
-  const page = { '/': pageHome, '/vote': pageVote, '/results': pageResults, '/admin': pageAdmin }[r] ?? pageHome;
+  const page = { '/': pageHome, '/vote': pageVote, '/results': pageResults, '/admin': pageAdmin, '/guide': pageGuide }[r] ?? pageHome;
   page();
-  document.title = `${{ '/vote': '我要投票', '/results': '開票結果', '/admin': '主持人後台' }[r] ?? S.title}・模擬文學獎`;
+  document.title = `${{ '/vote': '我要投票', '/results': '開票結果', '/admin': '主持人後台', '/guide': '使用說明' }[r] ?? S.title}・模擬文學獎`;
 }
 main.addEventListener('focusout', () => setTimeout(() => { if (pendingRender && !main.contains(document.activeElement)) render(); }, 0));
 
@@ -332,6 +332,79 @@ function pageHome() {
       <div class="panel-body">${S.log.length ? `<ul class="feed">${S.log.map((l) => `<li><time>${hhmm(l.at)}</time><span>${esc(l.message)}</span></li>`).join('')}</ul>` : '<p class="hint">還沒有任何動態。</p>'}</div>
     </section>
   </div>`;
+}
+
+// ---------- 使用說明 ----------
+function pageGuide() {
+  const approval = S.settings.requireApproval;
+  const step = (n, title, body) => `<li class="g-step"><span class="g-n">${n}</span><div><b>${title}</b><p>${body}</p></div></li>`;
+  main.innerHTML = `<div class="stack guide">
+    <section class="hero" style="grid-template-columns:1fr">
+      <div><p class="eyebrow"><span class="dot pulse"></span>使用說明</p>
+      <h1>第一次使用？看這裡</h1>
+      <p class="lead">評審只要一支手機就能投票；主持人用後台控制流程與開票節奏，大螢幕投影「開票結果」頁。</p>
+      <nav class="row g-jump" aria-label="說明目錄"><a class="btn btn-ghost btn-sm" href="#/guide" data-jump="g-judge">評審篇</a><a class="btn btn-ghost btn-sm" href="#/guide" data-jump="g-host">主持人篇</a><a class="btn btn-ghost btn-sm" href="#/guide" data-jump="g-rules">計票規則</a><a class="btn btn-ghost btn-sm" href="#/guide" data-jump="g-safe">安全須知</a><a class="btn btn-ghost btn-sm" href="#/guide" data-jump="g-faq">常見問題</a></nav></div>
+    </section>
+
+    <section class="panel" id="g-judge">
+      <div class="panel-head"><h2 class="panel-title gold">評審篇</h2><span class="hint">只要照著做，不用安裝任何東西</span></div>
+      <ol class="g-steps">
+        ${step(1, '掃描 QR Code 或打開「我要投票」', '大螢幕的總覽頁有 QR Code，用手機相機掃描就會開啟投票頁。')}
+        ${step(2, '輸入你的名字', approval ? '輸入現場使用的名字後送出，畫面會顯示「等待主持人核准」。主持人核准後，選票會自動出現，不用重新整理。' : '輸入現場使用的名字就加入了。')}
+        ${step(3, '敗部復活投票', '勾選你認為應該復活的作品，可以複選，也可以都不選。按「送出選票」後會再讓你確認一次。截止前都可以修改。')}
+        ${step(4, '複審點數制投票', '作品共 N 部時，給每部作品 N 到 1 分，每個分數只能用一次。點到已經用過的分數，兩部作品會自動互換。全部給完才能送出，送出前會列出你的分數讓你確認。')}
+        ${step(5, '看開票', '投票截止後，到「開票結果」看主持人逐一揭曉。')}
+      </ol>
+      <div class="panel-body g-tip"><b>換手機了？</b>在新手機輸入原本的名字，主持人核准後就會接回你的身分和已經投的票，舊手機會自動登出。<br><b>沒送出就關掉了？</b>還沒送出的勾選與分數會存在這支手機上，重新打開還在。</div>
+    </section>
+
+    <section class="panel" id="g-host">
+      <div class="panel-head"><h2 class="panel-title red">主持人篇</h2><span class="hint">從頁尾「主持人後台」登入</span></div>
+      <ol class="g-steps">
+        ${step(1, '活動前', '先打開網站一次喚醒主機（免費主機閒置後第一次開啟約需 30 秒）。到後台確認作品名單、網站標題，並把投影電腦開在「開票結果」或總覽頁，按「投影全螢幕」。')}
+        ${step(2, '核准評審', '評審申請加入時，後台最上方會出現「等待核准」。確認是現場的評審本人再按「核准」，不認識的名字就按「拒絕」。')}
+        ${step(3, '開放敗部復活投票', '在「階段控制」按「敗部復活投票中」。投票進行中，後台會列出還沒投票的人；開放後就不能再有新評審加入。')}
+        ${step(4, '公布敗部復活結果', '切到「敗部復活結果公布」，按「揭曉下一部」（或鍵盤 → 、空白鍵）一部一部公布；按錯可以按「收回上一個」（或 ←）。')}
+        ${step(5, '複審投票與開票', '切到「複審投票中」讓評審給分，全員投完後切到「複審開票」。開票方式可選「逐張開票」或「頒獎式（由最後一名往前）」。')}
+        ${step(6, '活動結束', '開完票可以在開票頁「下載結果公告圖」，也可以在後台「匯出 CSV」保存完整選票。')}
+      </ol>
+      <div class="panel-body g-tip"><b>出狀況時：</b>每次換階段、清除資料前都會自動備份，後台「自動備份」可以一鍵還原。所有主持人操作都會記錄在「最新動態」。</div>
+    </section>
+
+    <section class="panel" id="g-rules">
+      <div class="panel-head"><h2 class="panel-title">計票規則</h2></div>
+      <div class="panel-body rules"><ol>
+        <li><b>敗部復活：</b>得票達與會者二分之一以上（含本數）即復活，例如 10 人需 5 票。主持人可改成「超過二分之一」。與會人數預設為實際投票人數。</li>
+        <li><b>複審：</b>加總所有評審的分數，依總分排序。</li>
+        <li><b>同分：</b>先比拿到最高分的次數，再比次高分的次數，依此類推；全部相同則並列。</li>
+      </ol></div>
+    </section>
+
+    <section class="panel" id="g-safe">
+      <div class="panel-head"><h2 class="panel-title red">安全須知</h2><span class="hint">投票公正的關鍵</span></div>
+      <div class="panel-body rules"><ul>
+        <li><b>只核准現場的評審本人。</b>${approval ? '沒有經過主持人核准的人無法投票，這是防止刷票的關鍵。' : '目前主持人關閉了核准，任何人輸入名字都能投票，建議在後台開啟「加入評審需主持人核准」。'}</li>
+        <li><b>手機就是你的選票。</b>不要把已登入的手機借給別人，別人可以用它替你投票。</li>
+        <li><b>主持人密碼不要外流。</b>投影電腦不要登入後台；用完公用電腦請按「登出後台」。密碼連續輸錯會暫時鎖住。</li>
+        <li><b>投票資料只存在本網站的伺服器</b>，網址與畫面上不會出現密碼；結果公告圖在你的瀏覽器裡產生，不會上傳。</li>
+      </ul></div>
+    </section>
+
+    <section class="panel" id="g-faq">
+      <div class="panel-head"><h2 class="panel-title">常見問題</h2></div>
+      <div class="panel-body faq">
+        <details><summary>畫面沒有更新怎麼辦？</summary><p>網站會自動即時更新，右上角顯示「即時同步中」就是正常的。如果顯示「重新連線中」，通常幾秒內就會恢復；真的不行再重新整理頁面，投過的票不會不見。</p></details>
+        <details><summary>投票開始後還能加入嗎？</summary><p>每一輪投票開放後就不能有新評審加入。在敗部復活結果公布後、複審開始前可以加入，參加複審。換手機不受這個限制。</p></details>
+        <details><summary>送出後可以改票嗎？</summary><p>可以，在主持人截止該輪投票之前都可以修改，以最後一次送出的為準。</p></details>
+        <details><summary>其他人看得到我投了什麼嗎？</summary><p>投票中不會公開分數。開票後，開票明細會列出每位評審給的分數${S.settings.publicNames ? '（目前設定為顯示評審名字）' : '（目前設定為匿名，以評審 A、B、C 顯示）'}。</p></details>
+        <details><summary>網站更新了，我需要做什麼嗎？</summary><p>不用。網站換新版時，開著的頁面會自動更新，登入狀態和還沒送出的選票都會保留。</p></details>
+      </div>
+    </section>
+  </div>`;
+  main.querySelectorAll('[data-jump]').forEach((a) => a.addEventListener('click', (e) => {
+    e.preventDefault();
+    document.getElementById(a.dataset.jump)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }));
 }
 
 // ---------- 投票 ----------
@@ -504,6 +577,13 @@ function bindVote() {
     rerenderVote(`[data-rv="${id}"]`);
   }));
   main.querySelector('#submitRevival')?.addEventListener('click', async (e) => {
+    const picked = S.works.revival.filter((w) => draft.revival.has(w.id));
+    const ok = await confirmDialog({
+      title: '確認敗部復活選票',
+      body: picked.length ? `你支持以下 ${picked.length} 部作品復活：<br><br>${picked.map((w) => q(w.title)).join('<br>')}` : '你沒有勾選任何作品（不支持任何作品復活）。',
+      ok: '確認送出',
+    });
+    if (!ok) return;
     e.target.disabled = true;
     try {
       S = await api('/api/revival', { method: 'POST', body: { ids: [...draft.revival] } });
@@ -524,6 +604,13 @@ function bindVote() {
   }));
   main.querySelector('#clearFinal')?.addEventListener('click', () => { draft.final = {}; saveDraft(); rerenderVote(); });
   main.querySelector('#submitFinal')?.addEventListener('click', async (e) => {
+    const list = S.final.works.filter((w) => draft.final[w.id]).sort((a, b) => draft.final[b.id] - draft.final[a.id]);
+    const ok = await confirmDialog({
+      title: '確認複審選票',
+      body: `請再確認一次你給的分數：<ol class="confirm-list">${list.map((w) => `<li><b class="num">${draft.final[w.id]}</b> 分　${q(w.title)}</li>`).join('')}</ol>投票截止前都還可以修改。`,
+      ok: '確認送出',
+    });
+    if (!ok) return;
     e.target.disabled = true;
     try {
       S = await api('/api/final', { method: 'POST', body: { scores: draft.final } });
@@ -586,13 +673,16 @@ function revivalResultHtml() {
 function pageResults() {
   const t = S.final.tally;
   let finalHtml;
-  if (!t) {
+  const rankMode = S.final.mode === 'ranks' && S.phase === 'final_result';
+  if (t && rankMode) {
+    finalHtml = rankBoardHtml();
+  } else if (!t) {
     finalHtml = `<section class="panel"><div class="panel-head"><h2 class="panel-title">複審開票</h2></div><div class="panel-body">${emptyBox(S.phase === 'final' ? '複審投票進行中' : '複審尚未開始', S.phase === 'final' ? `已收到 ${S.final.ballots} / ${S.voters.length} 張選票。主持人截止投票後開始開票。` : `複審作品共 ${S.final.works.length} 部。`)}</div></section>`;
   } else {
     const live = S.phase === 'final';
     finalHtml = `<section class="panel">
       <div class="panel-head"><h2 class="panel-title red">${live ? '複審即時計分' : '複審開票'}</h2>
-        <span class="row">${live ? '<span class="chip chip-red">投票中・即時</span>' : S.final.revealed < S.final.ballots ? '<span class="chip chip-red">主持人開票中</span>' : '<span class="chip chip-ok">開票完畢</span>'}</span></div>
+        <span class="row">${live ? '<span class="chip chip-red">投票中・即時</span>' : S.final.revealed < S.final.ballots ? '<span class="chip chip-red">主持人開票中</span>' : '<span class="chip chip-ok">開票完畢</span><button class="btn btn-gold btn-sm" id="posterBtn">下載結果公告圖</button>'}</span></div>
       <div class="panel-body" style="padding-bottom:8px">
         <div class="progress"><span class="small muted">已開</span><b class="num" style="font-size:22px" id="pc">0</b><span class="small muted">/ ${S.final.ballots} 張</span><div class="track"><i id="pbar" style="width:0"></i></div></div>
         <div class="flash" id="flash" style="margin-top:12px;visibility:hidden"><span class="tag"><span class="dot pulse"></span>開票</span><span class="msg" id="flashMsg"></span></div>
@@ -642,7 +732,18 @@ function pageResults() {
     main.querySelectorAll('#rvList li.latest .tr i').forEach((i) => { i.style.width = `${i.dataset.w}%`; });
   }));
 
-  if (t) {
+  main.querySelector('#posterBtn')?.addEventListener('click', makePoster);
+  if (t && rankMode) {
+    const key = JSON.stringify(['ranks', S.final.works.map((w) => w.id)]);
+    const k = S.final.revealed;
+    if (prevView.finalKey === key && k > prevView.finalStep) {
+      if (k === S.final.revealTotal) { sfx.play('fanfare'); setTimeout(() => confetti(), 600); } else sfx.play('tick');
+    }
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      main.querySelectorAll('#rankList li.latest .track i').forEach((i) => { i.style.width = `${i.dataset.w}%`; });
+    }));
+    prevView.finalKey = key; prevView.finalStep = k;
+  } else if (t) {
     const key = JSON.stringify([S.phase, S.final.works.map((w) => w.id)]);
     const k = S.final.detail.length;
     const from = prevView.finalKey === key && prevView.finalStep <= k ? prevView.finalStep : (S.phase === 'final_result' ? Math.max(0, k - 1) : k);
@@ -653,6 +754,103 @@ function pageResults() {
     }
     prevView.finalKey = key; prevView.finalStep = k;
   }
+}
+
+// 頒獎式揭曉：由最後一名往第一名公布。伺服器只送出已揭曉名次的資料。
+function rankBoardHtml() {
+  const t = S.final.tally;
+  const k = S.final.revealed;
+  const n = S.final.revealTotal;
+  const done = k >= n;
+  const maxTotal = Math.max(1, S.final.ballots * S.final.works.length);
+  const latestIdx = done ? -1 : n - k; // 最新揭曉的那一列
+  const latest = k && !done ? t.rows[latestIdx] : null;
+  const champ = done ? t.rows.filter((r) => r.rank === 1) : [];
+  const flash = done
+    ? `第一名：${champ.map((r) => q(r.title)).join('、')}${champ.length > 1 ? '（並列）' : ''}，${champ[0]?.total ?? 0} 分！`
+    : latest ? `第 ${latest.rank} 名：${q(latest.title)}，${latest.total} 分　<span class="left">還剩 <b class="num">${n - k}</b> 個名次</span>`
+      : '等待主持人從最後一名開始揭曉…';
+  return `<section class="panel">
+    <div class="panel-head"><h2 class="panel-title red">複審名次揭曉</h2>
+      <span class="row">${done ? '<span class="chip chip-ok">揭曉完畢</span>' : '<span class="chip chip-red">由後往前揭曉中</span>'}${done ? '<button class="btn btn-gold btn-sm" id="posterBtn">下載結果公告圖</button>' : ''}</span></div>
+    <div class="panel-body" style="padding-bottom:8px">
+      <div class="progress"><span class="small muted">已揭曉</span><b class="num" style="font-size:22px">${k}</b><span class="small muted">/ ${n} 名</span><div class="track"><i style="width:${n ? (k / n) * 100 : 0}%"></i></div></div>
+      <div class="flash" style="margin-top:12px"><span class="tag"><span class="dot pulse"></span>揭曉</span><span class="msg">${flash}</span></div>
+    </div>
+    <ol class="board rank-list" id="rankList">${t.rows.map((r, i) => r.hidden
+      ? `<li class="hidden-row"><span class="rk">${r.position}</span><span class="name"><b class="muted">？？？</b><span class="track"><i style="width:0"></i></span></span><span class="tot"><span class="tv muted">?</span></span></li>`
+      : `<li class="${r.rank === 1 && done ? 'p1' : ''}${i === latestIdx ? ' latest' : ''}"><span class="rk">${r.rank}</span>
+          <span class="name"><b>${q(r.title)} ${r.revived ? '<span class="chip chip-gold">復活</span>' : ''}${done && r.tied ? ' <span class="chip chip-red">並列</span>' : ''}</b><span class="track"><i data-w="${(r.total / maxTotal) * 100}" style="width:${i === latestIdx ? 0 : (r.total / maxTotal) * 100}%"></i></span></span>
+          <span class="tot"><span class="tv">${r.total}</span><small>分</small></span></li>`).join('')}
+    </ol>
+  </section>
+  ${done && S.final.detail?.length ? detailHtml(t) : ''}`;
+}
+
+function detailHtml(t) {
+  return `<section class="panel">
+    <div class="panel-head"><h2 class="panel-title">開票明細</h2><span class="hint">每位評審給各作品的分數${S.settings.publicNames ? '' : '（評審匿名）'}</span></div>
+    <div class="table-wrap"><table class="mx"><thead><tr><th>作品</th>${S.final.detail.map((b) => `<th>${esc(b.label)}</th>`).join('')}<th>總分</th></tr></thead>
+      <tbody>${t.rows.map((r) => `<tr><td>${q(r.title)}</td>${S.final.detail.map((b) => `<td class="n ${b.scores[r.id] === t.works ? 'hi' : ''}">${b.scores[r.id] ?? ''}</td>`).join('')}<td class="n"><b>${r.total}</b></td></tr>`).join('')}</tbody>
+    </table></div>
+  </section>`;
+}
+
+// ---------- 結果公告圖：在瀏覽器內用 canvas 畫，不上傳到任何地方 ----------
+async function makePoster() {
+  const t = S.final.tally;
+  if (!t || t.rows.some((r) => r.hidden)) return;
+  try { await Promise.all([document.fonts.load('900 64px "Noto Sans TC"'), document.fonts.load('700 48px "Barlow Condensed"')]); } catch { /* 字型載入失敗就用系統字 */ }
+  const W = 1080; const rows = t.rows; const H = Math.max(1080, 420 + rows.length * 96 + 120);
+  const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
+  const g = cv.getContext('2d');
+  const bg = g.createLinearGradient(0, 0, 0, H); bg.addColorStop(0, '#0B1426'); bg.addColorStop(1, '#060B16');
+  g.fillStyle = bg; g.fillRect(0, 0, W, H);
+  g.fillStyle = '#FF3B4E'; g.fillRect(0, 0, W, 10);
+  const TC = '"Noto Sans TC", "PingFang TC", "Microsoft JhengHei", sans-serif';
+  const BC = '"Barlow Condensed", "Noto Sans TC", sans-serif';
+  g.fillStyle = '#E6B84C'; g.font = `700 34px ${BC}`; g.fillText('LITERARY AWARD VOL.7', 72, 110);
+  g.fillStyle = '#FFFFFF'; g.font = `900 64px ${TC}`;
+  const title = S.title.length > 16 ? S.title.slice(0, 16) + '…' : S.title;
+  g.fillText(title, 72, 196);
+  g.fillStyle = '#9AA8C2'; g.font = `500 30px ${TC}`;
+  g.fillText(`複審結果・共 ${rows.length} 部作品・${S.final.ballots} 位評審`, 72, 252);
+  const maxTotal = Math.max(1, S.final.ballots * rows.length);
+  rows.forEach((r, i) => {
+    const y = 330 + i * 96;
+    const top = r.rank === 1;
+    g.fillStyle = top ? 'rgba(230,184,76,.14)' : 'rgba(255,255,255,.04)';
+    g.fillRect(56, y, W - 112, 80);
+    g.fillStyle = top ? '#E6B84C' : '#FFFFFF'; g.font = `700 52px ${BC}`; g.textAlign = 'center';
+    g.fillText(String(r.rank), 116, y + 58);
+    g.textAlign = 'left'; g.font = `${top ? 900 : 700} 34px ${TC}`; g.fillStyle = '#FFFFFF';
+    let name = `〈${r.title}〉`;
+    while (g.measureText(name).width > 640 && name.length > 4) name = name.slice(0, -2) + '…〉';
+    g.fillText(name, 172, y + 52);
+    if (r.revived) {
+      const nw = g.measureText(name).width;
+      g.font = `700 20px ${TC}`;
+      const tw = g.measureText('敗部復活').width + 16;
+      g.fillStyle = 'rgba(230,184,76,.2)'; g.fillRect(172 + nw + 12, y + 24, tw, 32);
+      g.fillStyle = '#E6B84C'; g.fillText('敗部復活', 172 + nw + 20, y + 47);
+    }
+    g.fillStyle = 'rgba(255,255,255,.12)'; g.fillRect(172, y + 66, 700, 6);
+    g.fillStyle = top ? '#E6B84C' : '#3AA0FF'; g.fillRect(172, y + 66, 700 * (r.total / maxTotal), 6);
+    g.textAlign = 'right'; g.fillStyle = '#FFFFFF'; g.font = `700 48px ${BC}`;
+    g.fillText(String(r.total), W - 120, y + 56);
+    g.font = `500 22px ${TC}`; g.fillStyle = '#9AA8C2'; g.fillText('分', W - 80, y + 56);
+    g.textAlign = 'left';
+  });
+  g.fillStyle = '#9AA8C2'; g.font = `500 24px ${TC}`;
+  g.fillText(`點數制：作品 N 部時最高 N 分、最低 1 分。${new Date().toLocaleDateString('zh-TW')}`, 72, H - 72);
+  cv.toBlob((blob) => {
+    if (!blob) return toast('產生圖片失敗', true);
+    const url = URL.createObjectURL(blob);
+    const a = Object.assign(document.createElement('a'), { href: url, download: `literary-award-result-${new Date().toISOString().slice(0, 10)}.png` });
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+    toast('已下載結果公告圖');
+  }, 'image/png');
 }
 
 // 投票進行中：大螢幕列出誰已投、誰還沒投（主持人開啟「公開誰已投票」時）
@@ -794,6 +992,9 @@ function pageAdmin() {
       <div class="panel">
         <div class="panel-head"><h2 class="panel-title">複審</h2><span class="hint">已投 ${a.final.ballots} / ${a.voters.length}・作品 ${a.final.works.length} 部</span></div>
         <div class="panel-body stack" style="--gap:16px">
+          <div><p class="label">複審開票方式</p>
+          <div class="seg" role="group" aria-label="複審開票方式"><button data-mode="ballots" aria-pressed="${a.settings.finalMode !== 'ranks'}">逐張開票</button><button data-mode="ranks" aria-pressed="${a.settings.finalMode === 'ranks'}">頒獎式（由最後一名往前）</button></div>
+          <p class="hint" style="margin-top:4px">逐張開票：一張一張開出選票，排名即時換位。頒獎式：直接從最後一名往第一名公布，開完才公布明細。切換方式會從頭揭曉。</p></div>
           <label class="toggle"><input type="checkbox" id="liveFinal" ${a.settings.liveFinal ? 'checked' : ''}><span class="sw"></span><span><b>投票中即時顯示總分</b><br><span class="hint">關閉時，要等「截止並開票」才會公布分數（建議關閉）。</span></span></label>
           <label class="toggle"><input type="checkbox" id="publicNames" ${a.settings.publicNames ? 'checked' : ''}><span class="sw"></span><span><b>開票明細顯示評審名字</b><br><span class="hint">關閉時以「評審 A、B、C」匿名顯示。</span></span></label>
           <label class="toggle"><input type="checkbox" id="showVoted" ${a.settings.showVoted ? 'checked' : ''}><span class="sw"></span><span><b>公開誰已投票</b><br><span class="hint">開啟時，總覽、開票頁與最新動態會顯示每位評審是否已投票；關閉時只有主持人看得到。</span></span></label>
@@ -878,6 +1079,13 @@ function revealPanel(a) {
     const nx = rows[k];
     nextText = nx ? `下一部：${q(nx.title)}（${nx.votes} 票，${nx.revived ? '將復活' : '將淘汰'}）` : '全部作品都已揭曉。接著可以切換到「複審投票中」。';
     nextLabel = '揭曉下一部';
+  } else if (a.phase === 'final_result' && a.final.mode === 'ranks') {
+    stage = 'final'; title = '複審名次揭曉（由最後一名往前）';
+    const rows = a.final.tally?.rows ?? [];
+    total = rows.length; k = Math.min(rev.final, total);
+    const nx = rows[total - k - 1];
+    nextText = nx ? `下一個：第 ${nx.rank} 名 ${q(nx.title)}（${nx.total} 分）` : '全部名次都已揭曉。';
+    nextLabel = '揭曉下一個名次';
   } else if (a.phase === 'final_result') {
     stage = 'final'; title = '複審開票';
     total = a.final.ballots; k = Math.min(rev.final, total);
@@ -981,6 +1189,9 @@ function bindAdmin() {
   main.querySelectorAll('[data-th]').forEach((b) => b.addEventListener('click', () => adminCall('/api/admin/settings', { threshold: b.dataset.th }, '已更新門檻')));
   main.querySelector('#liveFinal').addEventListener('change', (e) => adminCall('/api/admin/settings', { liveFinal: e.target.checked }));
   main.querySelector('#publicNames').addEventListener('change', (e) => adminCall('/api/admin/settings', { publicNames: e.target.checked }));
+  main.querySelectorAll('[data-mode]').forEach((b) => b.addEventListener('click', () => {
+    if (b.dataset.mode !== A.settings.finalMode) adminCall('/api/admin/settings', { finalMode: b.dataset.mode }, '已切換開票方式');
+  }));
   main.querySelector('#showVoted').addEventListener('change', (e) => adminCall('/api/admin/settings', { showVoted: e.target.checked }));
   main.querySelector('#saveWorks').addEventListener('click', async () => {
     const lines = (id) => main.querySelector(id).value.split('\n').map((s) => s.trim()).filter(Boolean);

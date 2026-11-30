@@ -62,7 +62,7 @@ function freshState() {
     version: 1,
     title: '第七屆模擬文學獎・複審',
     phase: 'waiting',
-    settings: { threshold: 'gte', attendees: null, publicNames: true, showVoted: true, liveFinal: false, requireApproval: true },
+    settings: { threshold: 'gte', attendees: null, publicNames: true, showVoted: true, liveFinal: false, requireApproval: true, finalMode: 'ballots' },
     works: {
       finalist: FINALISTS.map((title, i) => ({ id: `f${i + 1}`, title })),
       revival: REVIVAL.map((title, i) => ({ id: `r${i + 1}`, title })),
@@ -82,6 +82,7 @@ state.reveal ??= { revival: 0, final: 0 };
 state.secret ??= crypto.randomBytes(16).toString('hex');
 state.pending ??= {};
 state.settings.requireApproval ??= true;
+state.settings.finalMode ??= 'ballots';
 // 評審改為預設實名：開票明細顯示名字、公開誰已投票（只套用一次，之後依主持人設定）
 if (!state.settings.namedDefault) { state.settings.publicNames = true; state.settings.showVoted ??= true; state.settings.namedDefault = true; }
 console.log(`[store] ${store.kind}`);
@@ -147,9 +148,23 @@ function publicState(voterId, isAdmin = false, pendingId = null) {
   const sorted = finalOrder();
   const finalTotal = sorted.length;
   // 複審逐張開票：開票階段只給主持人已開出的選票
-  const finalShown = state.phase === 'final_result' && !isAdmin ? Math.min(state.reveal.final, finalTotal) : finalTotal;
+  // 頒獎式揭曉（由最後一名往第一名）：開票中不給任何選票明細，只給已揭曉的名次
+  const rankMode = state.settings.finalMode === 'ranks';
+  const revealTotal = rankMode ? fw.length : finalTotal;
+  const revealed = state.phase === 'final_result' ? Math.min(state.reveal.final, revealTotal) : revealTotal;
+  const rankHidden = rankMode && state.phase === 'final_result' && !isAdmin && revealed < revealTotal;
+  const finalShown = state.phase === 'final_result' && !isAdmin && !rankMode ? revealed : rankHidden ? 0 : finalTotal;
   const shownBallots = sorted.slice(0, finalShown).map(([, b]) => b);
   const finalBallots = sorted.slice(0, finalShown).map(([id, b], i) => ({ label: voterLabel(id, i), scores: b.scores }));
+  let tally = null;
+  if (showFinal) {
+    if (rankHidden) {
+      // 只有最後 revealed 名的資料離開伺服器；其他名次連作品名稱都不給
+      const full = finalTally(state, sorted.map(([, b]) => b));
+      const cut = full.rows.length - revealed;
+      tally = { ...full, rows: full.rows.map((r, i) => (i >= cut ? { ...r, counts: undefined, revealed: true } : { hidden: true, position: i + 1 })) };
+    } else tally = finalTally(state, shownBallots);
+  }
   const pend = pendingId && state.pending[pendingId];
   const me = voterId && state.voters[voterId]
     ? {
@@ -180,9 +195,11 @@ function publicState(voterId, isAdmin = false, pendingId = null) {
     final: {
       works: fw,
       ballots: finalTotal,
-      tally: showFinal ? finalTally(state, shownBallots) : null,
+      tally,
       detail: showFinal ? finalBallots : null,
-      revealed: state.phase === 'final_result' ? Math.min(state.reveal.final, finalTotal) : finalTotal,
+      mode: rankMode ? 'ranks' : 'ballots',
+      revealed,
+      revealTotal,
     },
     log: state.log.slice(0, 20),
     reveal: isAdmin ? state.reveal : undefined,
@@ -383,17 +400,22 @@ const routes = {
       await commit(msg);
     } else if (stage === 'final') {
       if (state.phase !== 'final_result') fail(409, '請先切換到「複審開票」');
-      const total = Object.keys(state.final.ballots).length;
+      const rankMode = state.settings.finalMode === 'ranks';
+      const ranking = rankMode ? finalTally(state).rows : null;
+      const total = rankMode ? ranking.length : Object.keys(state.final.ballots).length;
       const before = state.reveal.final;
       if (action === 'next') state.reveal.final = Math.min(before + 1, total);
       else if (action === 'prev') state.reveal.final = Math.max(before - 1, 0);
       else if (action === 'all') state.reveal.final = total;
       else if (action === 'reset') state.reveal.final = 0;
       else fail(400, '未知的動作');
+      const k = state.reveal.final;
+      const row = rankMode && k ? ranking[ranking.length - k] : null;
       const msg = action === 'reset' ? '主持人重新開始複審開票'
-        : action === 'prev' ? (before ? '主持人收回上一張選票' : null)
-        : action === 'all' ? `複審 ${total} 張選票全部開出`
-          : state.reveal.final !== before ? `複審開出第 ${state.reveal.final} 張選票` : null;
+        : action === 'prev' ? (before ? `主持人收回上一${rankMode ? '個名次' : '張選票'}` : null)
+        : action === 'all' ? (rankMode ? '複審名次全部揭曉' : `複審 ${total} 張選票全部開出`)
+          : k === before ? null
+            : rankMode ? `揭曉第 ${row.rank} 名〈${row.title}〉：${row.total} 分` : `複審開出第 ${k} 張選票`;
       await commit(msg);
     } else fail(400, '未知的揭曉階段');
     return publicState(null, true);
@@ -413,6 +435,10 @@ const routes = {
     if ('showVoted' in body) state.settings.showVoted = Boolean(body.showVoted);
     if ('liveFinal' in body) state.settings.liveFinal = Boolean(body.liveFinal);
     if ('requireApproval' in body) state.settings.requireApproval = Boolean(body.requireApproval);
+    if ('finalMode' in body) {
+      const mode = body.finalMode === 'ranks' ? 'ranks' : 'ballots';
+      if (mode !== state.settings.finalMode) { state.settings.finalMode = mode; state.reveal.final = 0; } // 換模式就從頭揭曉
+    }
     if ('title' in body) state.title = cleanTitle(body.title) || state.title;
     const after = finalWorks(state).map((w) => w.id).join();
     if (before !== after && Object.keys(state.final.ballots).length) {
