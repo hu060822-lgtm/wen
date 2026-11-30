@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createStore } from './store.js';
+import QRCode from 'qrcode';
 import { FINALISTS, REVIVAL } from './works.js';
 import { PHASES, PHASE_LABEL, revivalTally, finalWorks, validateScores, finalTally } from './logic.js';
 import { createAdminAuth, createRateLimiter, cleanText, csvCell, shuffledOrder, clientIp } from './security.js';
@@ -35,6 +36,7 @@ function rateLimit(name, req) {
   if (wait) fail(429, `嘗試太多次了，請 ${wait} 秒後再試`);
 }
 const MAX_VOTERS = 300;
+const MAX_PENDING = 100;
 const MAX_STREAMS = 1000;
 
 // 前端版本：部署新版時改變，已開著的頁面會自動重新載入（熱更新）
@@ -60,12 +62,13 @@ function freshState() {
     version: 1,
     title: '第七屆模擬文學獎・複審',
     phase: 'waiting',
-    settings: { threshold: 'gte', attendees: null, publicNames: false, liveFinal: false },
+    settings: { threshold: 'gte', attendees: null, publicNames: false, liveFinal: false, requireApproval: true },
     works: {
       finalist: FINALISTS.map((title, i) => ({ id: `f${i + 1}`, title })),
       revival: REVIVAL.map((title, i) => ({ id: `r${i + 1}`, title })),
     },
     voters: {},
+    pending: {},   // 等待主持人核准的加入／換裝置申請
     revival: { ballots: {} },
     final: { ballots: {} },
     reveal: { revival: 0, final: 0 },
@@ -77,6 +80,8 @@ function freshState() {
 let state = (await store.load()) ?? freshState();
 state.reveal ??= { revival: 0, final: 0 };
 state.secret ??= crypto.randomBytes(16).toString('hex');
+state.pending ??= {};
+state.settings.requireApproval ??= true;
 console.log(`[store] ${store.kind}`);
 
 // ---- 寫入：一次一筆，依序存檔 ----
@@ -94,6 +99,18 @@ function commit(message) {
   return saving;
 }
 
+// ---- 自動備份：換階段、清除資料、移除評審、還原之前各存一份 ----
+let backupList = [];
+async function refreshBackups() { try { backupList = await store.listBackups(); } catch (e) { console.error('[backup] list failed', e); } }
+async function backup(label) {
+  try {
+    await saving; // 先等目前的存檔完成
+    await store.saveBackup(label, structuredClone(state));
+    await refreshBackups();
+  } catch (e) { console.error('[backup] failed', e); }
+}
+await refreshBackups();
+
 function streamMessage() { return `event: update\ndata: ${JSON.stringify({ v: state.version, build: BUILD })}\n\n`; }
 function broadcast() { const m = streamMessage(); for (const res of listeners) res.write(m); }
 
@@ -104,7 +121,7 @@ function voterLabel(id, i) {
   return state.settings.publicNames ? state.voters[id]?.name ?? '（已移除）' : `評審 ${String.fromCharCode(65 + (i % 26))}${i >= 26 ? Math.floor(i / 26) : ''}`;
 }
 
-function publicState(voterId, isAdmin = false) {
+function publicState(voterId, isAdmin = false, pendingId = null) {
   const voters = Object.entries(state.voters)
     .sort((a, b) => a[1].joinedAt.localeCompare(b[1].joinedAt))
     .map(([id, v]) => ({
@@ -130,13 +147,14 @@ function publicState(voterId, isAdmin = false) {
   const finalShown = state.phase === 'final_result' && !isAdmin ? Math.min(state.reveal.final, finalTotal) : finalTotal;
   const shownBallots = sorted.slice(0, finalShown).map(([, b]) => b);
   const finalBallots = sorted.slice(0, finalShown).map(([id, b], i) => ({ label: voterLabel(id, i), scores: b.scores }));
+  const pend = pendingId && state.pending[pendingId];
   const me = voterId && state.voters[voterId]
     ? {
       id: voterId, name: state.voters[voterId].name,
       revival: state.revival.ballots[voterId]?.ids ?? null,
       final: state.final.ballots[voterId]?.scores ?? null,
     }
-    : null;
+    : pend ? { id: `p-${pendingId}`, name: pend.name, pending: true, rebind: Boolean(pend.target) } : null;
   return {
     version: state.version,
     build: BUILD,
@@ -165,6 +183,10 @@ function publicState(voterId, isAdmin = false) {
     },
     log: state.log.slice(0, 20),
     reveal: isAdmin ? state.reveal : undefined,
+    pending: isAdmin ? Object.entries(state.pending).sort((a, b) => a[1].at.localeCompare(b[1].at))
+      .map(([id, p]) => ({ id, name: p.name, at: p.at, rebind: Boolean(p.target) })) : undefined,
+    backups: isAdmin ? backupList : undefined,
+    joinOpen: !JOIN_CLOSED[state.phase],
     me,
   };
 }
@@ -200,12 +222,22 @@ function send(res, status, body, headers = {}) {
   res.end(data);
 }
 
-function voterFrom(req) {
+function tokenHashOf(req) {
   const token = req.headers['x-voter-token'];
-  if (typeof token !== 'string' || !token) return null;
-  const h = sha(token);
+  return typeof token === 'string' && token && token.length < 200 ? sha(token) : null;
+}
+function voterFrom(req) {
+  const h = tokenHashOf(req);
+  if (!h) return null;
   return Object.keys(state.voters).find((id) => state.voters[id].tokenHash === h) ?? null;
 }
+function pendingFrom(req) {
+  const h = tokenHashOf(req);
+  if (!h) return null;
+  return Object.keys(state.pending).find((id) => state.pending[id].tokenHash === h) ?? null;
+}
+const notApproved = (req) => (pendingFrom(req) ? fail(403, '還在等主持人核准，核准後就能投票') : null);
+const sameName = (a, b) => a.toLowerCase() === b.toLowerCase();
 
 function requireAdmin(req) {
   if (!auth.verify(req.headers['x-admin-token'])) fail(401, '請重新登入主持人後台');
@@ -221,21 +253,45 @@ const JOIN_CLOSED = {
 
 // ---- 路由 ----
 const routes = {
-  'GET /api/state': (req) => publicState(voterFrom(req)),
+  'GET /api/state': (req) => { const v = voterFrom(req); return publicState(v, false, v ? null : pendingFrom(req)); },
+
+  // 大螢幕用的 QR Code：掃描後直接開啟「我要投票」
+  'GET /api/qr.svg': async (req) => {
+    const proto = TRUST_PROXY ? String(req.headers['x-forwarded-proto'] ?? 'https').split(',')[0] : 'http';
+    const host = String(req.headers.host ?? '').replace(/[^\w.:-]/g, '');
+    const url = `${proto}://${host}/#/vote`;
+    const svg = await QRCode.toString(url, { type: 'svg', margin: 1, errorCorrectionLevel: 'M', color: { dark: '#060B16', light: '#FFFFFF' } });
+    return { __raw: svg, type: 'image/svg+xml', cache: 'public, max-age=3600' };
+  },
 
   'POST /api/join': async (req) => {
     rateLimit('join', req);
     const { name } = await readJson(req);
-    // 投票開放後就不能再加入；在兩輪投票之間（例如敗部復活結果公布時）可以中途加入，只參與複審。
-    if (JOIN_CLOSED[state.phase]) fail(409, JOIN_CLOSED[state.phase]);
     const n = cleanText(name, 20);
     if (!n) fail(400, '請輸入名字');
+    if (Object.values(state.pending).some((p) => sameName(p.name, n))) {
+      fail(409, '這個名字已經送出申請，正在等主持人核准。如果不是你本人，請換一個名字。');
+    }
+    if (Object.keys(state.pending).length >= MAX_PENDING) fail(429, '等待核准的人太多了，請主持人先處理後再試');
+    const token = crypto.randomBytes(24).toString('base64url');
+    const existing = Object.keys(state.voters).find((id) => sameName(state.voters[id].name, n));
+    if (existing) {
+      // 同名＝本人換了裝置：一律要主持人核准，核准後接回原本的身分與選票，舊裝置自動登出
+      const pid = crypto.randomUUID();
+      state.pending[pid] = { name: state.voters[existing].name, tokenHash: sha(token), at: now(), target: existing };
+      await commit(`${state.voters[existing].name} 申請在新裝置登入（等待主持人核准）`);
+      return { token, state: publicState(null, false, pid) };
+    }
+    // 投票開放後就不能再加入；在兩輪投票之間（例如敗部復活結果公布時）可以中途加入，只參與複審。
+    if (JOIN_CLOSED[state.phase]) fail(409, JOIN_CLOSED[state.phase]);
     if (Object.keys(state.voters).length >= MAX_VOTERS) fail(409, `評審人數已達上限 ${MAX_VOTERS} 人`);
-    if (Object.values(state.voters).some((v) => v.name.toLowerCase() === n.toLowerCase())) {
-      fail(409, '這個名字已經有人使用。如果是你本人換了裝置，請主持人在後台移除舊名字後重新加入。');
+    if (state.settings.requireApproval) {
+      const pid = crypto.randomUUID();
+      state.pending[pid] = { name: n, tokenHash: sha(token), at: now(), target: null };
+      await commit(`${n} 申請加入評審（等待主持人核准）`);
+      return { token, state: publicState(null, false, pid) };
     }
     const id = crypto.randomUUID();
-    const token = crypto.randomBytes(24).toString('base64url');
     state.voters[id] = { name: n, tokenHash: sha(token), joinedAt: now() };
     await commit(`${n} 加入評審`);
     return { token, state: publicState(id) };
@@ -243,7 +299,7 @@ const routes = {
 
   'POST /api/revival': async (req) => {
     rateLimit('vote', req);
-    const id = voterFrom(req) ?? fail(401, '請先輸入名字加入投票');
+    const id = voterFrom(req) ?? notApproved(req) ?? fail(401, '請先輸入名字加入投票');
     if (state.phase !== 'revival') fail(409, '敗部復活投票目前沒有開放');
     const { ids } = await readJson(req);
     const valid = new Set(state.works.revival.map((w) => w.id));
@@ -256,7 +312,7 @@ const routes = {
 
   'POST /api/final': async (req) => {
     rateLimit('vote', req);
-    const id = voterFrom(req) ?? fail(401, '請先輸入名字加入投票');
+    const id = voterFrom(req) ?? notApproved(req) ?? fail(401, '請先輸入名字加入投票');
     if (state.phase !== 'final') fail(409, '複審投票目前沒有開放');
     const { scores } = await readJson(req);
     const err = validateScores(scores, finalWorks(state));
@@ -288,6 +344,7 @@ const routes = {
     requireAdmin(req);
     const { phase } = await readJson(req);
     if (!PHASES.includes(phase)) fail(400, '未知的階段');
+    if (phase !== state.phase) await backup(`切換到「${PHASE_LABEL[phase]}」之前`);
     const before = finalWorks(state).map((w) => w.id).join();
     const prev = state.phase;
     state.phase = phase;
@@ -351,6 +408,7 @@ const routes = {
     }
     if ('publicNames' in body) state.settings.publicNames = Boolean(body.publicNames);
     if ('liveFinal' in body) state.settings.liveFinal = Boolean(body.liveFinal);
+    if ('requireApproval' in body) state.settings.requireApproval = Boolean(body.requireApproval);
     if ('title' in body) state.title = cleanTitle(body.title) || state.title;
     const after = finalWorks(state).map((w) => w.id).join();
     if (before !== after && Object.keys(state.final.ballots).length) {
@@ -377,11 +435,67 @@ const routes = {
     return publicState(null, true);
   },
 
+  'POST /api/admin/approve': async (req) => {
+    requireAdmin(req);
+    const { id, all } = await readJson(req);
+    const ids = all ? Object.keys(state.pending) : [id];
+    if (!ids.length || ids.some((x) => typeof x !== 'string' || !Object.hasOwn(state.pending, x))) fail(404, '找不到這筆申請');
+    const names = [];
+    for (const pid of ids) {
+      const p = state.pending[pid];
+      delete state.pending[pid];
+      if (p.target && state.voters[p.target]) {
+        state.voters[p.target].tokenHash = p.tokenHash; // 舊裝置的憑證失效
+        names.push(`${p.name}（換裝置）`);
+      } else {
+        if (Object.keys(state.voters).length >= MAX_VOTERS) fail(409, `評審人數已達上限 ${MAX_VOTERS} 人`);
+        if (Object.values(state.voters).some((v) => sameName(v.name, p.name))) continue;
+        state.voters[crypto.randomUUID()] = { name: p.name, tokenHash: p.tokenHash, joinedAt: now() };
+        names.push(p.name);
+      }
+    }
+    await commit(`主持人核准：${names.join('、')}`);
+    return publicState(null, true);
+  },
+
+  'POST /api/admin/reject': async (req) => {
+    requireAdmin(req);
+    const { id } = await readJson(req);
+    if (typeof id !== 'string' || !Object.hasOwn(state.pending, id)) fail(404, '找不到這筆申請');
+    const p = state.pending[id];
+    delete state.pending[id];
+    await commit(`主持人拒絕了「${p.name}」的${p.target ? '換裝置' : '加入'}申請`);
+    return publicState(null, true);
+  },
+
+  'POST /api/admin/restore': async (req) => {
+    requireAdmin(req);
+    const { id } = await readJson(req);
+    const snap = await store.loadBackup(Number(id));
+    if (!snap?.data?.works || !snap.data.voters) fail(404, '找不到這份備份');
+    await backup('還原備份之前');
+    const version = state.version;
+    state = { ...freshState(), ...snap.data, version };
+    state.pending ??= {};
+    state.reveal ??= { revival: 0, final: 0 };
+    await commit(`主持人還原了 ${new Date(snap.at).toLocaleString('zh-TW', { timeZone: 'Asia/Taipei', hour12: false })} 的備份（${snap.label}）`);
+    return publicState(null, true);
+  },
+
+  'POST /api/admin/backup': async (req) => {
+    requireAdmin(req);
+    await backup('手動備份');
+    await commit('主持人建立了一份備份');
+    return publicState(null, true);
+  },
+
   'POST /api/admin/voter/delete': async (req) => {
     requireAdmin(req);
     const { id } = await readJson(req);
     if (typeof id !== 'string' || !Object.hasOwn(state.voters, id)) fail(404, '找不到這位評審');
     const v = state.voters[id];
+    await backup(`移除 ${v.name} 之前`);
+    for (const [pid, p] of Object.entries(state.pending)) if (p.target === id) delete state.pending[pid];
     delete state.voters[id];
     delete state.revival.ballots[id];
     delete state.final.ballots[id];
@@ -392,6 +506,7 @@ const routes = {
   'POST /api/admin/reset': async (req) => {
     requireAdmin(req);
     const { scope } = await readJson(req);
+    if (['final', 'revival', 'all'].includes(scope)) await backup(`清除資料（${{ final: '複審選票', revival: '所有選票', all: '全部重設' }[scope]}）之前`);
     if (scope === 'final') {
       state.final.ballots = {};
       state.reveal.final = 0;
@@ -504,7 +619,7 @@ const server = http.createServer(async (req, res) => {
   }
   try {
     const out = await handler(req, url);
-    if (out?.__raw) return send(res, 200, out.__raw, { 'content-type': out.type, 'content-disposition': `attachment; filename="${out.filename}"` });
+    if (out?.__raw) return send(res, 200, out.__raw, { 'content-type': out.type, ...(out.filename ? { 'content-disposition': `attachment; filename="${out.filename}"` } : {}), ...(out.cache ? { 'cache-control': out.cache } : {}) });
     send(res, 200, out);
   } catch (e) {
     if (e instanceof HttpError) return send(res, e.status, { error: e.message });
