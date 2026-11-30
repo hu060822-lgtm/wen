@@ -6,6 +6,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
+import http from 'node:http';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -394,4 +395,123 @@ test('暴力猜密碼會被暫時鎖住，鎖住期間連正確密碼也不接�
   }
   assert.ok(locked);
   assert.equal((await call('/api/admin/login', { body: { password: PASSWORD } })).status, 429);
+});
+
+// 送出很慢的請求（手機訊號差）：先送標頭與一半內容，等主持人操作後才送完
+function slowPost(p, body, headers) {
+  return new Promise((resolve, reject) => {
+    const data = Buffer.from(JSON.stringify(body));
+    const req = http.request({ host: '127.0.0.1', port, path: p, method: 'POST', headers: { 'content-type': 'application/json', 'content-length': data.length, ...headers } }, (res) => {
+      let t = ''; res.on('data', (d) => { t += d; }); res.on('end', () => resolve({ status: res.statusCode, data: t }));
+    });
+    req.on('error', reject);
+    req.write(data.subarray(0, 5));
+    resolve.finish = () => req.end(data.subarray(5));
+    slowPost.finish = () => req.end(data.subarray(5));
+  });
+}
+
+test('訊號差：投票送到一半主持人就截止，這張票不能算', async () => {
+  await A('/api/admin/reset', { scope: 'all' });
+  const t = await judges(['慢', '快']);
+  await phase('revival');
+  const pending = slowPost('/api/revival', { ids: ['r1', 'r2', 'r3'] }, { 'x-voter-token': t.慢 });
+  await new Promise((r) => setTimeout(r, 100));
+  await call('/api/revival', { body: { ids: [] }, voter: t.快 });
+  await phase('revival_result');
+  await A('/api/admin/reveal', { stage: 'revival', action: 'all' });
+  slowPost.finish();
+  const r = await pending;
+  assert.equal(r.status, 409, r.data);
+  assert.equal((await adminState()).revival.ballots, 1);
+
+  // 複審也一樣
+  await phase('reading');
+  await phase('final');
+  const works = (await call('/api/state')).data.final.works;
+  const p2 = slowPost('/api/final', { scores: scoresFor(works, works.map((_, i) => i + 1)) }, { 'x-voter-token': t.慢 });
+  await new Promise((r) => setTimeout(r, 100));
+  await phase('final_result');
+  slowPost.finish();
+  assert.equal((await p2).status, 409);
+  assert.equal((await adminState()).final.ballots, 0);
+});
+
+test('訊號差：投票送到一半被移除，伺服器不能壞掉、票不能算', async () => {
+  await A('/api/admin/reset', { scope: 'all' });
+  const t = await judges(['甲', '乙']);
+  await phase('revival');
+  const pending = slowPost('/api/revival', { ids: ['r1'] }, { 'x-voter-token': t.甲 });
+  await new Promise((r) => setTimeout(r, 100));
+  const id = (await adminState()).voters.find((v) => v.name === '甲').id;
+  await A('/api/admin/voter/delete', { id });
+  slowPost.finish();
+  const r = await pending;
+  assert.equal(r.status, 401, r.data);
+  assert.equal((await adminState()).revival.ballots, 0);
+  assert.equal((await call('/api/state')).status, 200);
+});
+
+test('複審截止後移除評審：複審與驟死賽結果不變；重新開放複審則重投', async () => {
+  await A('/api/admin/reset', { scope: 'all' });
+  const t = await judges(['甲', '乙', '丙']);
+  await phase('revival'); await phase('revival_result'); await phase('reading'); await phase('final');
+  const works = (await call('/api/state')).data.final.works;
+  await call('/api/final', { body: { scores: scoresFor(works, [6, 5, 4, 3, 2, 1]) }, voter: t.甲 });
+  await call('/api/final', { body: { scores: scoresFor(works, [5, 6, 4, 3, 2, 1]) }, voter: t.乙 });
+  await call('/api/final', { body: { scores: scoresFor(works, [1, 2, 3, 4, 5, 6]) }, voter: t.丙 });
+  await phase('final_result');
+  await A('/api/admin/reveal', { stage: 'final', action: 'all' });
+  const before = (await call('/api/state')).data.final.tally.rows.map((r) => [r.id, r.total, r.rank]);
+  const id = (await adminState()).voters.find((v) => v.name === '丙').id;
+  const del = await A('/api/admin/voter/delete', { id });
+  assert.match(del.data.log[0].message, /保留/);
+  const pub = (await call('/api/state')).data;
+  assert.deepEqual(pub.final.tally.rows.map((r) => [r.id, r.total, r.rank]), before);
+  assert.equal(pub.final.ballots, 3);
+  assert.ok(pub.final.detail.some((d) => d.label === '丙'), '明細保留離開者名字');
+  // 重新開放複審投票：離開者的票不保留
+  await phase('final');
+  assert.equal((await adminState()).final.ballots, 2);
+});
+
+test('核准：同名申請不會讓人消失、人數上限前先檢查', async () => {
+  await A('/api/admin/reset', { scope: 'all' });
+  await A('/api/admin/settings', { requireApproval: true });
+  const a = await join('同名');
+  // 主持人在核准前自己用了同一個名字
+  await A('/api/admin/self-join', { name: '同名' });
+  const pid = (await adminState()).pending.find((p) => p.name === '同名').id;
+  const r = await A('/api/admin/approve', { id: pid });
+  assert.equal(r.status, 409);
+  assert.ok((await adminState()).pending.some((p) => p.id === pid), '申請還在，主持人可以拒絕或請對方換名字');
+  assert.equal((await call('/api/state', { voter: a })).data.me.pending, true);
+  // 全部拒絕
+  await join('垃圾1'); await join('垃圾2');
+  assert.equal((await A('/api/admin/reject', { all: true })).status, 200);
+  assert.equal((await adminState()).pending.length, 0);
+});
+
+test('主持人兩台裝置同時按「揭曉下一個」：只揭曉一個', async () => {
+  await A('/api/admin/reset', { scope: 'all' });
+  const t = await judges(['甲']);
+  await phase('revival');
+  await call('/api/revival', { body: { ids: ['r1'] }, voter: t.甲 });
+  await phase('revival_result');
+  const rs = await Promise.all([1, 2, 3].map(() => A('/api/admin/reveal', { stage: 'revival', action: 'next', at: 0 })));
+  assert.deepEqual(rs.map((r) => r.status).sort(), [200, 409, 409]);
+  assert.equal((await adminState()).reveal.revival, 1);
+});
+
+test('壞掉的資料檔：伺服器仍能啟動並從空白開始，不會整站掛掉', async () => {
+  await stop();
+  await fs.writeFile(path.join(dataDir, 'state.json'), '{"phase": "revi');
+  await start();
+  assert.equal((await call('/api/state')).status, 200);
+  await stop();
+  await fs.writeFile(path.join(dataDir, 'state.json'), JSON.stringify({ phase: 'nonsense', voters: null, final: {}, settings: {} }));
+  await start();
+  const s = (await call('/api/state')).data;
+  assert.equal(s.phase, 'waiting');
+  assert.equal((await call('/api/admin/state', { admin: ADMIN })).status, 200);
 });
