@@ -216,7 +216,7 @@ function renderChrome() {
 
 function pageSig() {
   const r = route();
-  if (r === '/results') return JSON.stringify([r, S.phase, S.revival, S.final, S.settings]);
+  if (r === '/results') return JSON.stringify([r, S.phase, S.revival, S.final, S.settings, ['revival', 'final'].includes(S.phase) ? S.voters : 0]);
   if (r === '/admin') return JSON.stringify([r, adminKey ? A?.version : 'login']);
   return JSON.stringify([r, S.version]);
 }
@@ -312,8 +312,8 @@ function pageHome() {
         </ol></div>
       </div>
       <div class="panel">
-        <div class="panel-head"><h2 class="panel-title">評審名單</h2><span class="hint"><span class="mark r" style="display:inline-block"></span> 復活票　<span class="mark f" style="display:inline-block"></span> 複審票</span></div>
-        <div class="panel-body">${voters ? `<div class="voters">${S.voters.map((v) => `<span class="voter"><span class="marks"><i class="mark ${v.revivalVoted ? 'r' : ''}"></i><i class="mark ${v.finalVoted ? 'f' : ''}"></i></span>${esc(v.name)}</span>`).join('')}</div>`
+        <div class="panel-head"><h2 class="panel-title">評審名單</h2><span class="hint">${S.settings.showVoted ? '<span class="mark r" style="display:inline-block"></span> 復活票　<span class="mark f" style="display:inline-block"></span> 複審票' : '投票狀態不公開'}</span></div>
+        <div class="panel-body">${voters ? `<div class="voters">${S.voters.map((v) => `<span class="voter">${S.settings.showVoted ? `<span class="marks"><i class="mark ${v.revivalVoted ? 'r' : ''}"></i><i class="mark ${v.finalVoted ? 'f' : ''}"></i></span>` : ''}${esc(v.name)}</span>`).join('')}</div>`
           : `<div class="empty"><b>還沒有評審加入</b><span class="hint">到「我要投票」輸入名字就能加入。</span><p style="margin-top:12px"><a class="btn btn-primary" href="#/vote">加入評審</a></p></div>`}</div>
       </div>
     </section>
@@ -617,6 +617,7 @@ function pageResults() {
       <div class="row" style="justify-content:space-between;align-items:center"><h1>開票結果</h1><span class="row"><button class="btn btn-ghost btn-sm" id="sfxBtn" aria-pressed="${sfx.on}">${sfx.on ? '音效：開' : '音效：關'}</button>${document.fullscreenEnabled ? `<button class="btn btn-ghost btn-sm" id="fsBtn">${document.fullscreenElement ? '離開全螢幕' : '投影全螢幕'}</button>` : ''}</span></div>
       <p class="lead">敗部復活由主持人逐部揭曉；複審由主持人逐張開票，加總所有評審的點數依總分排序。</p></div>
     </section>
+    ${votingProgress()}
     ${revivalFirst ? revivalResultHtml() + finalHtml : finalHtml + revivalResultHtml()}
   </div>`;
 
@@ -652,6 +653,17 @@ function pageResults() {
     }
     prevView.finalKey = key; prevView.finalStep = k;
   }
+}
+
+// 投票進行中：大螢幕列出誰已投、誰還沒投（主持人開啟「公開誰已投票」時）
+function votingProgress() {
+  const key = S.phase === 'revival' ? 'revivalVoted' : S.phase === 'final' ? 'finalVoted' : null;
+  if (!key || !S.settings.showVoted || !S.voters.length) return '';
+  const done = S.voters.filter((v) => v[key]).length;
+  return `<section class="panel">
+    <div class="panel-head"><h2 class="panel-title ${key === 'revivalVoted' ? 'gold' : ''}">投票進度</h2><span class="hint">已投 <b class="num" style="font-size:18px;color:var(--text)">${done}</b> / ${S.voters.length} 人</span></div>
+    <div class="panel-body"><div class="voters">${S.voters.map((v) => `<span class="voter ${v[key] ? 'voted' : 'not-voted'}">${v[key] ? '✓ ' : ''}${esc(v.name)}</span>`).join('')}</div></div>
+  </section>`;
 }
 
 function drawBoard(k, instant = false) {
@@ -784,6 +796,7 @@ function pageAdmin() {
         <div class="panel-body stack" style="--gap:16px">
           <label class="toggle"><input type="checkbox" id="liveFinal" ${a.settings.liveFinal ? 'checked' : ''}><span class="sw"></span><span><b>投票中即時顯示總分</b><br><span class="hint">關閉時，要等「截止並開票」才會公布分數（建議關閉）。</span></span></label>
           <label class="toggle"><input type="checkbox" id="publicNames" ${a.settings.publicNames ? 'checked' : ''}><span class="sw"></span><span><b>開票明細顯示評審名字</b><br><span class="hint">關閉時以「評審 A、B、C」匿名顯示。</span></span></label>
+          <label class="toggle"><input type="checkbox" id="showVoted" ${a.settings.showVoted ? 'checked' : ''}><span class="sw"></span><span><b>公開誰已投票</b><br><span class="hint">開啟時，總覽、開票頁與最新動態會顯示每位評審是否已投票；關閉時只有主持人看得到。</span></span></label>
           ${a.final.tally ? `<div><p class="label">目前排名（只有主持人看得到）</p><ol style="margin:0;padding-left:20px;font-size:14px">${a.final.tally.rows.map((r) => `<li>${q(r.title)}：<b>${r.total}</b> 分</li>`).join('')}</ol></div>` : ''}
         </div>
       </div>
@@ -968,6 +981,7 @@ function bindAdmin() {
   main.querySelectorAll('[data-th]').forEach((b) => b.addEventListener('click', () => adminCall('/api/admin/settings', { threshold: b.dataset.th }, '已更新門檻')));
   main.querySelector('#liveFinal').addEventListener('change', (e) => adminCall('/api/admin/settings', { liveFinal: e.target.checked }));
   main.querySelector('#publicNames').addEventListener('change', (e) => adminCall('/api/admin/settings', { publicNames: e.target.checked }));
+  main.querySelector('#showVoted').addEventListener('change', (e) => adminCall('/api/admin/settings', { showVoted: e.target.checked }));
   main.querySelector('#saveWorks').addEventListener('click', async () => {
     const lines = (id) => main.querySelector(id).value.split('\n').map((s) => s.trim()).filter(Boolean);
     const title = main.querySelector('#ttl').value;

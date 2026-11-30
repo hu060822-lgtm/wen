@@ -301,3 +301,7 @@ body.fs .qr-body img { width: 260px; height: 260px; }
 .flash .left { margin-left: 12px; color: var(--gold, #E6B84C); white-space: nowrap; }
 .confetti { position: fixed; inset: 0; pointer-events: none; z-index: 100; }
 .backups li .t { line-height: 1.4; }
+
+/* 投票進度 */
+.voter.voted { border-color: rgba(43, 212, 125, .55); color: var(--text); }
+.voter.not-voted { opacity: .55; }
