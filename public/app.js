@@ -201,7 +201,7 @@ function connect() {
 function renderChrome() {
   const r = route();
   document.querySelectorAll('.nav a').forEach((a) => {
-    const on = a.dataset.route === r;
+    const on = a.dataset.route === r || (a.dataset.route === '/read' && r.startsWith('/read/'));
     a.classList.toggle('active', on);
     if (on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
   });
@@ -217,7 +217,9 @@ function renderChrome() {
 function pageSig() {
   const r = route();
   if (r === '/results') return JSON.stringify([r, S.phase, S.revival, S.final, S.settings, ['revival', 'final'].includes(S.phase) ? S.voters : 0]);
-  if (r === '/admin') return JSON.stringify([r, adminKey ? A?.version : 'login']);
+  if (r === '/admin') return JSON.stringify([r, adminKey ? A?.version : 'login', S.me?.id]);
+  // 閱讀中不因其他人投票而重畫，避免捲動位置跳掉
+  if (r.startsWith('/read')) return JSON.stringify([r, TX?.key, Boolean(TX?.works), TX?.error, textsKey(), S.phase === 'final', Boolean(S.me?.final)]);
   return JSON.stringify([r, S.version]);
 }
 
@@ -231,9 +233,10 @@ function render(force = false) {
   lastSig = sig;
   pendingRender = false;
   const r = route();
-  const page = { '/': pageHome, '/vote': pageVote, '/results': pageResults, '/admin': pageAdmin, '/guide': pageGuide }[r] ?? pageHome;
+  const page = r.startsWith('/read') ? pageRead : { '/': pageHome, '/vote': pageVote, '/results': pageResults, '/admin': pageAdmin, '/guide': pageGuide }[r] ?? pageHome;
   page();
-  document.title = `${{ '/vote': '我要投票', '/results': '開票結果', '/admin': '主持人後台', '/guide': '使用說明' }[r] ?? S.title}・模擬文學獎`;
+  const reading = r.startsWith('/read/') && TX?.works?.find((w) => w.id === r.split('/')[2]);
+  document.title = `${reading ? `〈${reading.title}〉` : r.startsWith('/read') ? '閱讀作品' : { '/vote': '我要投票', '/results': '開票結果', '/admin': '主持人後台', '/guide': '使用說明' }[r] ?? S.title}・模擬文學獎`;
 }
 main.addEventListener('focusout', () => setTimeout(() => { if (pendingRender && !main.contains(document.activeElement)) render(); }, 0));
 
@@ -250,6 +253,7 @@ function phaseBanner() {
   const map = {
     revival: ['敗部復活評審會進行中：請替你認為應該復活的作品投票', '#/vote', '前往投票 ›', 'blue'],
     revival_result: ['敗部復活結果已公布', '#/results', '看結果 ›', ''],
+    reading: ['閱讀作品時間：複審作品全文已開放', '#/read', '開始閱讀 ›', 'blue'],
     final: ['複審點數制投票進行中', '#/vote', '前往投票 ›', 'blue'],
     final_result: ['複審開票中！排名即將揭曉', '#/results', '進入開票 ›', ''],
   }[S.phase];
@@ -265,6 +269,7 @@ function pageHome() {
     waiting: '哪些作品，<br>會留到最後？',
     revival: '敗部復活，<br>誰能再上一次桌？',
     revival_result: '名單確定，<br>複審即將開始',
+    reading: '細讀每一行，<br>再決定分數',
     final: '點數已在手上，<br>請慎重落筆',
     final_result: '開票！<br>複審排名揭曉',
   }[S.phase];
@@ -288,7 +293,7 @@ function pageHome() {
 
     <section class="grid g-2">
       <div class="panel">
-        <div class="panel-head"><h2 class="panel-title">複審作品</h2><span class="hint">${fw.length} 部</span></div>
+        <div class="panel-head"><h2 class="panel-title">複審作品</h2><span class="hint">${fw.length} 部</span>${phaseIndex() >= phaseIndex('reading') ? '<a class="btn btn-ghost btn-sm" href="#/read" style="margin-left:auto">閱讀全文 ›</a>' : ''}</div>
         <ul class="works">${fw.map((w, i) => `<li><span class="idx">${i + 1}</span><span class="t">${q(w.title)}</span>${w.revived ? '<span class="chip chip-gold">敗部復活</span>' : '<span class="chip chip-dim">進入複審</span>'}</li>`).join('')}</ul>
       </div>
       <div class="panel">
@@ -352,8 +357,9 @@ function pageGuide() {
         ${step(1, '掃描 QR Code 或打開「我要投票」', '大螢幕的總覽頁有 QR Code，用手機相機掃描就會開啟投票頁。')}
         ${step(2, '輸入你的名字', approval ? '輸入現場使用的名字後送出，畫面會顯示「等待主持人核准」。主持人核准後，選票會自動出現，不用重新整理。' : '輸入現場使用的名字就加入了。')}
         ${step(3, '敗部復活投票', '勾選你認為應該復活的作品，可以複選，也可以都不選。按「送出選票」後會再讓你確認一次。截止前都可以修改。')}
-        ${step(4, '複審點數制投票', '作品共 N 部時，給每部作品 N 到 1 分，每個分數只能用一次。點到已經用過的分數，兩部作品會自動互換。全部給完才能送出，送出前會列出你的分數讓你確認。')}
-        ${step(5, '看開票', '投票截止後，到「開票結果」看主持人逐一揭曉。')}
+        ${step(4, '閱讀作品', '敗部復活結果公布後，主持人會開放「閱讀作品」。打開上方的「閱讀作品」就能看到所有複審作品的全文（含復活作品），可以調整字級、切換紙本底色，用左右鍵翻頁。')}
+        ${step(5, '複審點數制投票', '作品共 N 部時，給每部作品 N 到 1 分，每個分數只能用一次。點到已經用過的分數，兩部作品會自動互換。全部給完才能送出，送出前會列出你的分數讓你確認。')}
+        ${step(6, '看開票', '投票截止後，到「開票結果」看主持人逐一揭曉。')}
       </ol>
       <div class="panel-body g-tip"><b>換手機了？</b>在新手機輸入原本的名字，主持人核准後就會接回你的身分和已經投的票，舊手機會自動登出。<br><b>沒送出就關掉了？</b>還沒送出的勾選與分數會存在這支手機上，重新打開還在。</div>
     </section>
@@ -365,8 +371,9 @@ function pageGuide() {
         ${step(2, '核准評審', '評審申請加入時，後台最上方會出現「等待核准」。確認是現場的評審本人再按「核准」，不認識的名字就按「拒絕」。')}
         ${step(3, '開放敗部復活投票', '在「階段控制」按「敗部復活投票中」。投票進行中，後台會列出還沒投票的人；開放後就不能再有新評審加入。')}
         ${step(4, '公布敗部復活結果', '切到「敗部復活結果公布」，按「揭曉下一部」（或鍵盤 → 、空白鍵）一部一部公布；按錯可以按「收回上一個」（或 ←）。')}
-        ${step(5, '複審投票與開票', '切到「複審投票中」讓評審給分，全員投完後切到「複審開票」，每按一次「開下一張」就開出一位評審的選票，大螢幕上的排名即時換位，就像選舉開票。')}
-        ${step(6, '活動結束', '開完票可以在開票頁「下載結果公告圖」，也可以在後台「匯出 CSV」保存完整選票。')}
+        ${step(5, '閱讀作品', '敗部復活揭曉完後切到「閱讀作品」，評審手機會開放複審作品全文，這段時間也可以加入新評審。主持人自己要投票的話，在後台「主持人也要投票」加入即可。')}
+        ${step(6, '複審投票與開票', '切到「複審投票中」讓評審給分，全員投完後切到「複審開票」，每按一次「開下一張」就開出一位評審的選票，大螢幕上的排名即時換位，就像選舉開票。')}
+        ${step(7, '活動結束', '開完票可以在開票頁「下載結果公告圖」，也可以在後台「匯出 CSV」保存完整選票。')}
       </ol>
       <div class="panel-body g-tip"><b>出狀況時：</b>每次換階段、清除資料前都會自動備份，後台「自動備份」可以一鍵還原。所有主持人操作都會記錄在「最新動態」。</div>
     </section>
@@ -394,7 +401,7 @@ function pageGuide() {
       <div class="panel-head"><h2 class="panel-title">常見問題</h2></div>
       <div class="panel-body faq">
         <details><summary>畫面沒有更新怎麼辦？</summary><p>網站會自動即時更新，右上角顯示「即時同步中」就是正常的。如果顯示「重新連線中」，通常幾秒內就會恢復；真的不行再重新整理頁面，投過的票不會不見。</p></details>
-        <details><summary>投票開始後還能加入嗎？</summary><p>每一輪投票開放後就不能有新評審加入。在敗部復活結果公布後、複審開始前可以加入，參加複審。換手機不受這個限制。</p></details>
+        <details><summary>投票開始後還能加入嗎？</summary><p>每一輪投票開放後就不能有新評審加入。在敗部復活結果公布後、閱讀作品期間（複審開始前）可以加入，參加複審。換手機不受這個限制。</p></details>
         <details><summary>送出後可以改票嗎？</summary><p>可以，在主持人截止該輪投票之前都可以修改，以最後一次送出的為準。</p></details>
         <details><summary>其他人看得到我投了什麼嗎？</summary><p>投票中不會公開分數。開票後，開票明細會列出每位評審給的分數${S.settings.publicNames ? '（目前設定為顯示評審名字）' : '（目前設定為匿名，以評審 A、B、C 顯示）'}。</p></details>
         <details><summary>網站更新了，我需要做什麼嗎？</summary><p>不用。網站換新版時，開著的頁面會自動更新，登入狀態和還沒送出的選票都會保留。</p></details>
@@ -406,6 +413,161 @@ function pageGuide() {
     document.getElementById(a.dataset.jump)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }));
 }
+
+// ---------- 閱讀作品（藝廊） ----------
+// 作品全文只給已核准的評審與主持人，所以不放在公開狀態裡，另外向 /api/texts 拿，只存在記憶體。
+const LS_READ = 'wen.read';
+const LS_READER = 'wen.reader';  // 字級與「紙本」底色偏好
+const FS_STEPS = [0.88, 1, 1.12, 1.26, 1.42];
+let TX = null;
+let galleryFilter = 'all';
+
+const readKey = () => `${LS_READ}.${S.me?.id ?? 'host'}`;
+function readSet() { try { return new Set(JSON.parse(store.get(readKey()) ?? '[]')); } catch { return new Set(); } }
+function markRead(id) { const s = readSet(); if (!s.has(id)) { s.add(id); store.set(readKey(), JSON.stringify([...s])); } }
+function readerPrefs() {
+  try { const p = JSON.parse(store.get(LS_READER) ?? '{}'); return { size: FS_STEPS[p.size] ? p.size : 1, paper: Boolean(p.paper) }; } catch { return { size: 1, paper: false }; }
+}
+function textsKey() {
+  return JSON.stringify([phaseIndex() >= phaseIndex('reading'), S.final.works.map((w) => w.id + w.title), S.me?.id ?? '', S.me?.pending ?? false, Boolean(adminKey)]);
+}
+async function loadTexts() {
+  const key = textsKey();
+  if (TX?.key === key) return;
+  TX = { key, loading: true };
+  try {
+    const r = await api('/api/texts', { admin: Boolean(adminKey) });
+    if (TX.key === key) TX = { key, works: r.works };
+  } catch (e) {
+    if (TX.key === key) TX = { key, error: e.message };
+  }
+  if (route().startsWith('/read')) { lastSig = ''; render(true); }
+}
+
+function readGate() {
+  if (adminKey) return '';
+  const head = (h, lead) => `<section class="hero" style="grid-template-columns:1fr"><div><p class="eyebrow"><span class="dot pulse"></span>READING ROOM・閱讀作品</p><h1 style="font-size:clamp(28px,5vw,40px)">${h}</h1><p class="lead">${lead}</p></div></section>`;
+  if (phaseIndex() < phaseIndex('reading')) {
+    return `<div class="stack" style="max-width:640px;margin:0 auto">${head('閱讀作品尚未開放', '敗部復活結果公布後，主持人會開放「閱讀作品」。屆時這裡會出現所有複審作品的全文，包含成功復活的作品。')}</div>`;
+  }
+  if (!S.me) return `<div class="stack" style="max-width:640px;margin:0 auto">${head('加入評審後就能閱讀', '作品全文只開放給評審。輸入名字加入，主持人核准後就能開始閱讀。')}${emptyBox('作品全文只給評審看', '現在這個階段可以加入評審。', '<a class="btn btn-primary" href="#/vote">輸入名字加入</a>')}</div>`;
+  if (S.me.pending) return `<div class="stack" style="max-width:640px;margin:0 auto">${head(`${esc(S.me.name)}，請稍候`, '')}${emptyBox('等待主持人核准', '主持人核准後，作品會自動出現，不用重新整理。')}</div>`;
+  return '';
+}
+
+const lineCount = (body) => body.split('\n').filter((l) => l.trim()).length;
+const charCount = (body) => body.replace(/\s/g, '').length;
+const excerpt = (body, n = 4) => body.split('\n').filter((l) => l.trim()).slice(0, n);
+
+function pageRead() {
+  const gate = readGate();
+  if (gate) { main.innerHTML = gate; return; }
+  if (TX?.key !== textsKey()) loadTexts();
+  if (!TX?.works) {
+    main.innerHTML = TX?.error
+      ? `<div class="stack" style="max-width:640px;margin:0 auto">${emptyBox('作品載入失敗', TX.error, '<button class="btn btn-ghost" id="retryTexts">再試一次</button>')}</div>`
+      : '<div class="panel panel-body" role="status"><p class="muted">正在打開作品…</p></div>';
+    main.querySelector('#retryTexts')?.addEventListener('click', () => { TX = null; render(true); });
+    return;
+  }
+  const id = route().split('/')[2];
+  if (id) return readerView(id);
+  galleryView();
+}
+
+function galleryView() {
+  const works = TX.works;
+  const read = readSet();
+  const revived = works.filter((w) => w.revived).length;
+  const done = works.filter((w) => read.has(w.id)).length;
+  if (!revived) galleryFilter = 'all';
+  const shown = works.map((w, i) => ({ ...w, no: i + 1 })).filter((w) => galleryFilter === 'all' || (galleryFilter === 'revived') === w.revived);
+  const preview = adminKey && phaseIndex() < phaseIndex('reading');
+  main.innerHTML = `<div class="stack gallery">
+    ${preview ? '<div class="banner"><span>主持人預覽：評審要等你切換到「閱讀作品」階段才看得到全文</span><span></span></div>' : ''}
+    ${S.phase === 'final' && S.me && !S.me.pending ? `<a class="banner blue" href="#/vote"><span>複審投票已經開始${S.me.final ? '（你已投票，截止前可修改）' : ''}</span><span>前往投票 ›</span></a>` : ''}
+    <section class="gal-hero">
+      <p class="eyebrow"><span class="dot pulse"></span>READING ROOM・閱讀作品</p>
+      <h1>複審作品<span class="gal-amp">・</span>全文閱讀</h1>
+      <p class="lead">共 <b>${works.length}</b> 部作品：進入複審 ${works.length - revived} 部${revived ? `、敗部復活 ${revived} 部` : ''}。點一張卡片開始閱讀，讀完可以直接翻到下一部。</p>
+      <div class="gal-progress" aria-label="閱讀進度">
+        <div class="track"><i style="width:${works.length ? (done / works.length) * 100 : 0}%"></i></div>
+        <span><b class="num">${done}</b> / ${works.length} 已讀</span>
+      </div>
+      ${revived ? `<div class="seg gal-filter" role="group" aria-label="篩選作品">
+        ${[['all', '全部'], ['finalist', '進入複審'], ['revived', '敗部復活']].map(([k, t]) => `<button data-gf="${k}" aria-pressed="${galleryFilter === k}">${t}</button>`).join('')}
+      </div>` : ''}
+    </section>
+    <ol class="art-grid">
+      ${shown.map((w, i) => `<li style="--i:${i}"><a class="art-card${w.revived ? ' revived' : ''}${read.has(w.id) ? ' is-read' : ''}" href="#/read/${encodeURIComponent(w.id)}" aria-label="閱讀〈${esc(w.title)}〉${read.has(w.id) ? '（已讀）' : ''}">
+        <span class="art-no" aria-hidden="true">${String(w.no).padStart(2, '0')}</span>
+        <span class="art-tag">${w.revived ? '敗部復活' : '進入複審'}</span>
+        <h3 class="art-title">${q(w.title)}</h3>
+        ${w.body ? `<p class="art-ex">${excerpt(w.body).map(esc).join('<br>')}</p>` : '<p class="art-ex muted">（尚未提供全文）</p>'}
+        <span class="art-foot">
+          <span>${w.body ? `${lineCount(w.body)} 行・${charCount(w.body)} 字` : ''}${w.notes.length ? '・附註解' : ''}</span>
+          <span class="art-go">${read.has(w.id) ? '<span class="art-check">✓</span> 已讀' : '開始閱讀 →'}</span>
+        </span>
+      </a></li>`).join('')}
+    </ol>
+  </div>`;
+  main.querySelectorAll('[data-gf]').forEach((b) => b.addEventListener('click', () => { galleryFilter = b.dataset.gf; lastSig = ''; render(true); }));
+}
+
+function readerView(id) {
+  const works = TX.works;
+  const i = works.findIndex((w) => w.id === id);
+  if (i < 0) { main.innerHTML = `<div class="stack" style="max-width:640px;margin:0 auto">${emptyBox('找不到這部作品', '可能不在這次的複審名單裡。', '<a class="btn btn-ghost" href="#/read">回到全部作品</a>')}</div>`; return; }
+  const w = works[i];
+  const prev = works[i - 1];
+  const next = works[i + 1];
+  const p = readerPrefs();
+  markRead(w.id);
+  main.innerHTML = `<div class="reader${p.paper ? ' paper' : ''}" style="--fs:${FS_STEPS[p.size]}">
+    <div class="reader-bar">
+      <a class="btn btn-ghost btn-sm" href="#/read">‹ 全部作品</a>
+      <span class="reader-pos"><b class="num">${String(i + 1).padStart(2, '0')}</b> / ${String(works.length).padStart(2, '0')}</span>
+      <div class="reader-tools" role="group" aria-label="閱讀設定">
+        <button class="rt" data-fs="-1" aria-label="縮小字級" ${p.size === 0 ? 'disabled' : ''}>A<small>−</small></button>
+        <button class="rt" data-fs="1" aria-label="放大字級" ${p.size === FS_STEPS.length - 1 ? 'disabled' : ''}>A<small>＋</small></button>
+        <button class="rt" id="paperToggle" aria-pressed="${p.paper}" title="切換紙本／夜間底色">${p.paper ? '紙本' : '夜讀'}</button>
+      </div>
+    </div>
+    <article class="sheet" aria-labelledby="sheetTitle">
+      <p class="sheet-meta"><span class="sheet-tag${w.revived ? ' revived' : ''}">${w.revived ? '敗部復活' : '進入複審'}</span><span>No.${String(i + 1).padStart(2, '0')}</span></p>
+      <h1 class="sheet-title" id="sheetTitle">〈${esc(w.title)}〉</h1>
+      <span class="sheet-rule" aria-hidden="true"></span>
+      ${w.body ? `<div class="poem">${esc(w.body)}</div>` : '<p class="muted">主辦單位尚未提供這部作品的全文。</p>'}
+      ${w.notes.length ? `<aside class="sheet-notes" aria-label="作者註解"><h2>註解</h2>${w.notes.map((n) => `<p>${esc(n)}</p>`).join('')}</aside>` : ''}
+      <p class="sheet-end" aria-hidden="true">◆</p>
+    </article>
+    <nav class="reader-nav" aria-label="上一部與下一部">
+      ${prev ? `<a class="rn prev" href="#/read/${encodeURIComponent(prev.id)}"><span class="hint">‹ 上一部</span><b>${q(prev.title)}</b></a>` : '<span></span>'}
+      ${next ? `<a class="rn next" href="#/read/${encodeURIComponent(next.id)}"><span class="hint">下一部 ›</span><b>${q(next.title)}</b></a>` : `<a class="rn next" href="#/read"><span class="hint">全部讀完了嗎？</span><b>回到作品總覽</b></a>`}
+    </nav>
+    ${S.phase === 'final' && S.me && !S.me.pending ? '<p style="text-align:center;margin-top:20px"><a class="btn btn-gold" href="#/vote">前往複審投票</a></p>' : ''}
+  </div>`;
+  const save = (np) => { store.set(LS_READER, JSON.stringify(np)); const r = main.querySelector('.reader'); r.style.setProperty('--fs', FS_STEPS[np.size]); r.classList.toggle('paper', np.paper); };
+  main.querySelectorAll('[data-fs]').forEach((b) => b.addEventListener('click', () => {
+    const np = readerPrefs(); np.size = Math.max(0, Math.min(FS_STEPS.length - 1, np.size + Number(b.dataset.fs))); save(np);
+    main.querySelector('[data-fs="-1"]').disabled = np.size === 0;
+    main.querySelector('[data-fs="1"]').disabled = np.size === FS_STEPS.length - 1;
+  }));
+  main.querySelector('#paperToggle').addEventListener('click', (e) => {
+    const np = readerPrefs(); np.paper = !np.paper; save(np);
+    e.currentTarget.setAttribute('aria-pressed', np.paper); e.currentTarget.textContent = np.paper ? '紙本' : '夜讀';
+  });
+}
+
+// 閱讀頁快捷鍵：← → 翻上一部／下一部，Esc 回到總覽
+document.addEventListener('keydown', (e) => {
+  const r = route();
+  if (!r.startsWith('/read/') || e.altKey || e.ctrlKey || e.metaKey) return;
+  if (document.querySelector('.modal-bg') || /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName)) return;
+  const sel = { ArrowLeft: '.rn.prev', ArrowRight: '.rn.next', Escape: '.reader-bar a' }[e.key];
+  const a = sel && main.querySelector(sel);
+  if (a) { e.preventDefault(); location.hash = a.getAttribute('href'); }
+});
 
 // ---------- 投票 ----------
 function pageVote() {
@@ -426,6 +588,7 @@ function pageVote() {
   if (S.phase === 'waiting') body = emptyBox('投票尚未開始', '主持人開放敗部復活投票後，這裡會自動出現選票，不用重新整理。');
   else if (S.phase === 'revival') body = revivalBallot();
   else if (S.phase === 'revival_result') body = emptyBox('敗部復活投票已截止', '結果已公布，請等待主持人開放複審投票。', '<a class="btn btn-ghost" href="#/results">看敗部復活結果</a>');
+  else if (S.phase === 'reading') body = emptyBox('現在是閱讀作品時間', '複審投票開始前，請先好好讀完每一部複審作品。主持人開放複審投票後，選票會自動出現在這裡。', '<a class="btn btn-gold" href="#/read">開始閱讀作品</a>');
   else if (S.phase === 'final') body = finalBallot();
   else body = emptyBox('複審投票已截止', '開票中！', '<a class="btn btn-gold" href="#/results">進入開票</a>');
   main.innerHTML = `<div class="stack">
@@ -469,7 +632,7 @@ function voteJoin() {
     <section class="hero" style="grid-template-columns:1fr">
       <div><p class="eyebrow"><span class="dot pulse"></span>${esc(S.phaseLabel)}</p>
       <h1 style="font-size:clamp(28px,5vw,40px)">加入評審</h1>
-      <p class="lead">輸入你在現場使用的名字${S.settings.requireApproval ? '，主持人核准後就能投票' : ''}。之後這台裝置會記住你，在投票截止前都可以修改選票。換了手機的話，輸入原本的名字就能申請接回身分。${S.phase === 'revival_result' ? '敗部復活已經結束，現在加入可以參加複審投票。' : ''}</p></div>
+      <p class="lead">輸入你在現場使用的名字${S.settings.requireApproval ? '，主持人核准後就能投票' : ''}。之後這台裝置會記住你，在投票截止前都可以修改選票。換了手機的話，輸入原本的名字就能申請接回身分。${['revival_result', 'reading'].includes(S.phase) ? '敗部復活已經結束，現在加入可以閱讀作品並參加複審投票。' : ''}</p></div>
     </section>
     <form class="panel panel-body" id="joinForm" novalidate>
       <label class="label" for="name">名字</label>
@@ -546,7 +709,7 @@ function finalBallot() {
     <div class="panel-head"><h2 class="panel-title">複審點數制選票</h2><span class="hint">共 ${n} 部：最高 ${n} 分、最低 1 分，每個分數只能用一次。點已被使用的分數會與該作品互換。</span></div>
     <div>
       ${works.map((w) => `<div class="score-row">
-        <div class="t"><span class="got ${draft.final[w.id] ? '' : 'empty'}" aria-hidden="true">${draft.final[w.id] ?? '–'}</span>${q(w.title)}${w.revived ? '<span class="chip chip-gold">敗部復活</span>' : ''}</div>
+        <div class="t"><span class="got ${draft.final[w.id] ? '' : 'empty'}" aria-hidden="true">${draft.final[w.id] ?? '–'}</span>${q(w.title)}${w.revived ? '<span class="chip chip-gold">敗部復活</span>' : ''}<a class="read-link" href="#/read/${encodeURIComponent(w.id)}" aria-label="閱讀〈${esc(w.title)}〉全文">全文</a></div>
         <div class="scores" role="group" aria-label="〈${esc(w.title)}〉的分數">${scoreBtns(w)}</div>
       </div>`).join('')}
     </div>
@@ -677,23 +840,27 @@ function pageResults() {
     finalHtml = `<section class="panel"><div class="panel-head"><h2 class="panel-title">複審開票</h2></div><div class="panel-body">${emptyBox(S.phase === 'final' ? '複審投票進行中' : '複審尚未開始', S.phase === 'final' ? `已收到 ${S.final.ballots} / ${S.voters.length} 張選票。主持人截止投票後開始開票。` : `複審作品共 ${S.final.works.length} 部。`)}</div></section>`;
   } else {
     const live = S.phase === 'final';
+    const st = finalView();
+    const allDone = !live && st.done.size === S.final.total;
+    const doneRows = t.rows.filter((r) => st.done.has(r.id));
     finalHtml = `<section class="panel">
       <div class="panel-head"><h2 class="panel-title red">${live ? '複審即時計分' : '複審開票'}</h2>
-        <span class="row">${live ? '<span class="chip chip-red">投票中・即時</span>' : S.final.revealed < S.final.ballots ? '<span class="chip chip-red">主持人開票中</span>' : '<span class="chip chip-ok">開票完畢</span><button class="btn btn-gold btn-sm" id="posterBtn">下載結果公告圖</button>'}</span></div>
+        <span class="row">${live ? '<span class="chip chip-red">投票中・即時</span>' : !allDone ? '<span class="chip chip-red">主持人開票中</span>' : '<span class="chip chip-ok">開票完畢</span><button class="btn btn-gold btn-sm" id="posterBtn">下載結果公告圖</button>'}</span></div>
       <div class="panel-body" style="padding-bottom:8px">
-        <div class="progress"><span class="small muted">已開</span><b class="num" style="font-size:22px" id="pc">0</b><span class="small muted">/ ${S.final.ballots} 張</span><div class="track"><i id="pbar" style="width:0"></i></div></div>
+        <div class="progress"><span class="small muted">已開</span><b class="num" style="font-size:22px" id="pc">0</b><span class="small muted">/ ${S.final.total} 部作品・${S.final.ballots} 位評審</span><div class="track"><i id="pbar" style="width:0"></i></div></div>
         <div class="flash" id="flash" style="margin-top:12px;visibility:hidden"><span class="tag"><span class="dot pulse"></span>開票</span><span class="msg" id="flashMsg"></span></div>
+        ${live ? '' : '<div class="count-strip" id="strip" aria-live="polite"></div>'}
       </div>
-      <ol class="board" id="board" style="height:${t.rows.length * 64}px">${t.rows.map((r) => `
-        <li data-id="${r.id}"><span class="rk">–</span>
-          <span class="name"><b>${q(r.title)} ${r.revived ? '<span class="chip chip-gold">復活</span>' : ''}<span class="tiechip"></span></b><span class="track"><i style="width:0"></i></span></span>
+      <ol class="board" id="board" style="height:${S.final.works.length * 64}px">${S.final.works.map((w) => `
+        <li data-id="${w.id}"><span class="rk">–</span>
+          <span class="name"><b>${q(w.title)} ${w.revived ? '<span class="chip chip-gold">復活</span>' : ''}<span class="tiechip"></span></b><span class="track"><i style="width:0"></i></span></span>
           <span class="tot"><span class="tv">0</span><small>分</small></span></li>`).join('')}
       </ol>
     </section>
-    ${S.final.detail.length ? `<section class="panel">
-      <div class="panel-head"><h2 class="panel-title">開票明細</h2><span class="hint">已開出選票中每位評審給各作品的分數${S.settings.publicNames ? '' : '（評審匿名）'}</span></div>
+    ${doneRows.length ? `<section class="panel">
+      <div class="panel-head"><h2 class="panel-title">開票明細</h2><span class="hint">已開出作品中每位評審給的分數${S.settings.publicNames ? '' : '（評審匿名）'}</span></div>
       <div class="table-wrap"><table class="mx"><thead><tr><th>作品</th>${S.final.detail.map((b) => `<th>${esc(b.label)}</th>`).join('')}<th>總分</th></tr></thead>
-        <tbody>${t.rows.map((r) => `<tr><td>${q(r.title)}</td>${S.final.detail.map((b) => `<td class="n ${b.scores[r.id] === t.works ? 'hi' : ''}">${b.scores[r.id] ?? ''}</td>`).join('')}<td class="n"><b>${r.total}</b></td></tr>`).join('')}</tbody>
+        <tbody>${doneRows.map((r) => `<tr><td>${q(r.title)}</td>${S.final.detail.map((b) => `<td class="n ${b.scores[r.id] === S.final.works.length ? 'hi' : ''}">${b.scores[r.id] ?? ''}</td>`).join('')}<td class="n"><b>${r.total}</b></td></tr>`).join('')}</tbody>
       </table></div>
     </section>` : ''}`;
   }
@@ -702,7 +869,7 @@ function pageResults() {
     <section class="hero" style="grid-template-columns:1fr">
       <div><p class="eyebrow"><span class="dot pulse"></span>${esc(S.phaseLabel)}</p>
       <div class="row" style="justify-content:space-between;align-items:center"><h1>開票結果</h1><span class="row"><button class="btn btn-ghost btn-sm" id="sfxBtn" aria-pressed="${sfx.on}">${sfx.on ? '音效：開' : '音效：關'}</button>${document.fullscreenEnabled ? `<button class="btn btn-ghost btn-sm" id="fsBtn">${document.fullscreenElement ? '離開全螢幕' : '投影全螢幕'}</button>` : ''}</span></div>
-      <p class="lead">敗部復活由主持人逐部揭曉；複審由主持人逐張開票，加總所有評審的點數依總分排序。</p></div>
+      <p class="lead">敗部復活由主持人逐部揭曉；複審由主持人一次開一部作品，逐一加上每位評審的分數，排名即時變動。</p></div>
     </section>
     ${votingProgress()}
     ${revivalFirst ? revivalResultHtml() + finalHtml : finalHtml + revivalResultHtml()}
@@ -730,17 +897,7 @@ function pageResults() {
   }));
 
   main.querySelector('#posterBtn')?.addEventListener('click', makePoster);
-  if (t) {
-    const key = JSON.stringify([S.phase, S.final.works.map((w) => w.id)]);
-    const k = S.final.detail.length;
-    const from = prevView.finalKey === key && prevView.finalStep <= k ? prevView.finalStep : (S.phase === 'final_result' ? Math.max(0, k - 1) : k);
-    drawBoard(from, true);
-    if (from !== k) requestAnimationFrame(() => requestAnimationFrame(() => drawBoard(k)));
-    if (S.phase === 'final_result' && k > from && prevView.finalKey === key) {
-      if (k === S.final.ballots) { sfx.play('fanfare'); setTimeout(() => confetti(), 600); } else sfx.play('tick');
-    }
-    prevView.finalKey = key; prevView.finalStep = k;
-  }
+  if (t) drawBoard(true);
 }
 
 // ---------- 結果公告圖：在瀏覽器內用 canvas 畫，不上傳到任何地方 ----------
@@ -811,39 +968,117 @@ function votingProgress() {
   </section>`;
 }
 
-function drawBoard(k, instant = false) {
+// ---------- 複審逐部開票動畫 ----------
+// 主持人每開一部作品，大家的畫面會每 3 秒加上一位評審的分數，排名跟著即時換位。
+// 動畫狀態放在頁面之外，畫面重畫時能接著播。
+const SCORE_GAP = 3000;
+const fx = { key: '', shown: 0, cur: null, step: 0, timer: 0 };
+
+function fxStop() { clearTimeout(fx.timer); fx.timer = 0; fx.cur = null; fx.step = 0; }
+function fxSync() {
+  const f = S.final;
+  const key = JSON.stringify([S.phase, f.works.map((w) => w.id), f.ballots]);
+  const k = S.phase === 'final_result' ? f.revealed : f.total;
+  if (fx.key !== key) { fxStop(); fx.key = key; fx.shown = k; return; }  // 剛打開頁面：直接顯示目前結果
+  if (k < fx.shown + (fx.cur ? 1 : 0)) { fxStop(); fx.shown = k; return; }  // 主持人收回或重來
+  if (k === fx.shown + (fx.cur ? 1 : 0)) return;
+  if (fx.cur) { fxStop(); fx.shown += 1; }
+  if (k - fx.shown === 1 && f.ballots > 0) {
+    fx.cur = f.order[fx.shown]; fx.step = 0;
+    sfx.play('ping');
+    fx.timer = setTimeout(fxTick, 1200);
+  } else fx.shown = k;  // 「全部揭曉」：一次顯示
+}
+function fxTick() {
+  if (!fx.cur) return;
+  if (fx.step < S.final.ballots) {
+    fx.step += 1;
+    sfx.play('tick');
+    drawBoard();
+    fx.timer = setTimeout(fxTick, fx.step < S.final.ballots ? SCORE_GAP : 1800);
+    return;
+  }
+  // 這部作品加總完畢
+  fx.cur = null; fx.step = 0; fx.shown += 1;
+  const finished = fx.shown >= S.final.total;
+  if (finished) { sfx.play('fanfare'); setTimeout(() => confetti(), 400); }
+  if (route() === '/results') { lastSig = ''; render(true); }
+}
+
+function finalView() {
+  const f = S.final;
+  if (S.phase !== 'final_result') return { done: new Set(f.works.map((w) => w.id)), cur: null, step: 0 };
+  fxSync();
+  return { done: new Set(f.order.slice(0, fx.shown)), cur: fx.cur, step: fx.step };
+}
+
+function drawBoard(instant = false) {
   const board = document.getElementById('board');
   if (!board) return;
-  const detail = S.final.detail;
-  const total = S.final.ballots;
-  const rows = tallyPartial(S.final.works, detail.slice(0, k));
-  const maxTotal = Math.max(1, total * S.final.works.length);
-  const finished = k === total;
-  board.querySelectorAll('li').forEach((li) => { li.style.transition = instant ? 'none' : ''; });
-  rows.forEach((r, i) => {
-    const li = board.querySelector(`li[data-id="${r.id}"]`);
-    li.style.transform = `translateY(${i * 64}px)`;
-    li.className = k && r.rank === 1 ? 'p1' : '';
-    li.querySelector('.rk').textContent = k ? r.rank : '–';
-    li.querySelector('.tv').textContent = r.total;
-    li.querySelector('.track i').style.transition = instant ? 'none' : '';
-    li.querySelector('.track i').style.width = `${(r.total / maxTotal) * 100}%`;
-    li.querySelector('.tiechip').innerHTML = finished && k && r.tied ? ' <span class="chip chip-red">並列</span>' : '';
+  const f = S.final;
+  const st = finalView();
+  const n = f.works.length;
+  const counts = (w, ballots) => {
+    const c = Array(n + 1).fill(0); let total = 0;
+    for (const b of ballots) { const sc = b.scores[w.id]; if (sc) { total += sc; c[sc] += 1; } }
+    return { total, c };
+  };
+  const shownWorks = f.works.filter((w) => st.done.has(w.id) || w.id === st.cur);
+  const rows = shownWorks.map((w) => {
+    const r = counts(w, w.id === st.cur ? f.detail.slice(0, st.step) : f.detail);
+    return { id: w.id, title: w.title, total: r.total, counts: r.c };
   });
-  document.getElementById('pc').textContent = k;
-  document.getElementById('pbar').style.width = `${total ? (k / total) * 100 : 0}%`;
+  const cmp = (a, b) => {
+    if (b.total !== a.total) return b.total - a.total;
+    for (let x = n; x >= 1; x--) if (b.counts[x] !== a.counts[x]) return b.counts[x] - a.counts[x];
+    return 0;
+  };
+  rows.sort((a, b) => cmp(a, b) || a.title.localeCompare(b.title, 'zh-Hant'));
+  let rank = 0;
+  rows.forEach((r, i) => { if (i === 0 || cmp(rows[i - 1], r) !== 0) rank = i + 1; r.rank = rank; r.tied = rows.filter((x) => cmp(x, r) === 0).length > 1; });
+  const hidden = f.works.filter((w) => !rows.some((r) => r.id === w.id)).map((w) => ({ id: w.id, hidden: true }));
+  const maxTotal = Math.max(1, f.ballots * n);
+  const allDone = st.done.size === f.total && !st.cur;
+  [...rows, ...hidden].forEach((r, i) => {
+    const li = board.querySelector(`li[data-id="${r.id}"]`);
+    if (!li) return;
+    li.style.transition = instant ? 'none' : '';
+    li.style.transform = `translateY(${i * 64}px)`;
+    li.className = [r.hidden ? 'pend' : '', r.id === st.cur ? 'counting' : '', !r.hidden && r.rank === 1 && (allDone || rows.length > 1) ? 'p1' : ''].filter(Boolean).join(' ');
+    li.querySelector('.rk').textContent = r.hidden ? '–' : r.rank;
+    li.querySelector('.tv').textContent = r.hidden ? '?' : r.total;
+    const bar = li.querySelector('.track i');
+    bar.style.transition = instant ? 'none' : '';
+    bar.style.width = `${r.hidden ? 0 : (r.total / maxTotal) * 100}%`;
+    li.querySelector('.tiechip').innerHTML = allDone && r.tied ? ' <span class="chip chip-red">並列</span>' : '';
+  });
+  if (!instant) {
+    const cur = board.querySelector('li.counting .tv');
+    if (cur) { cur.classList.remove('bump'); void cur.offsetWidth; cur.classList.add('bump'); }
+  }
+  const opened = st.done.size + (st.cur ? 1 : 0);
+  document.getElementById('pc').textContent = S.phase === 'final_result' ? opened : f.total;
+  document.getElementById('pbar').style.width = `${f.total ? ((S.phase === 'final_result' ? opened : f.total) / f.total) * 100 : 0}%`;
   const flash = document.getElementById('flash');
   const msg = document.getElementById('flashMsg');
+  const strip = document.getElementById('strip');
   flash.style.visibility = 'visible';
-  if (S.phase === 'final') msg.textContent = `目前已收到 ${total} 張選票（投票中，結果可能變動）`;
-  else if (!k) msg.textContent = '等待主持人開出第一張選票…';
-  else if (!finished) {
-    const b = detail[k - 1];
-    const top = S.final.works.find((w) => b.scores[w.id] === S.final.works.length);
-    msg.innerHTML = `開出第 ${k} 張（${esc(b.label)}）：最高分 ${S.final.works.length} 分給了 ${q(top?.title ?? '')}　<span class="left">還剩 <b class="num">${total - k}</b> 張</span>`;
+  const curWork = st.cur && f.works.find((w) => w.id === st.cur);
+  if (strip) {
+    strip.innerHTML = curWork ? f.detail.map((b, i) => `<span class="cs ${i < st.step ? 'in' : ''} ${i === st.step - 1 && !instant ? 'new' : ''}"><span class="cs-n">${esc(b.label)}</span><b class="num">${i < st.step ? `+${b.scores[st.cur]}` : '·'}</b></span>`).join('') : '';
+    strip.hidden = !curWork;
+  }
+  if (S.phase === 'final') msg.textContent = `目前已收到 ${f.ballots} 張選票（投票中，結果可能變動）`;
+  else if (curWork) {
+    const me = rows.find((r) => r.id === st.cur);
+    msg.innerHTML = `開票中：${q(curWork.title)}　${st.step ? `已加 ${st.step} / ${f.ballots} 位評審，目前 <b class="num">${me.total}</b> 分，暫居第 ${me.rank} 名` : '準備加上每位評審的分數…'}`;
+  } else if (!opened) msg.textContent = '等待主持人開出第一部作品…';
+  else if (!allDone) {
+    const last = rows.find((r) => r.id === f.order[st.done.size - 1]);
+    msg.innerHTML = last ? `${q(last.title)} 總分 <b class="num">${last.total}</b> 分，目前第 ${last.rank} 名　<span class="left">還剩 <b class="num">${f.total - opened}</b> 部</span>` : '';
   } else {
     const champ = rows.filter((r) => r.rank === 1);
-    msg.innerHTML = `全部 ${total} 張開票完畢！第一名：${champ.map((r) => q(r.title)).join('、')}${champ.length > 1 ? '（並列）' : ''}`;
+    msg.innerHTML = `全部 ${f.total} 部作品開票完畢！第一名：${champ.map((r) => q(r.title)).join('、')}${champ.length > 1 ? '（並列）' : ''}`;
   }
 }
 
@@ -919,8 +1154,10 @@ function pageAdmin() {
     <section class="panel">
       <div class="panel-head"><h2 class="panel-title red">階段控制</h2><span class="hint">切換後所有人的畫面會即時更新</span></div>
       <div class="panel-body"><div class="phase-btns">${a.phases.map((p, i) => `<button data-phase="${p.id}" ${a.phase === p.id ? 'aria-current="step"' : ''}><span class="n">0${i + 1}</span>${esc(p.label)}</button>`).join('')}</div>
-      <p class="hint" style="margin-top:12px">流程：準備中 → 開放敗部復活投票 → 公布復活結果（復活作品自動加入複審）→ 開放複審投票 → 截止並開票。往回切到敗部復活階段時，若復活名單改變，複審選票會被清除。</p></div>
+      <p class="hint" style="margin-top:12px">流程：準備中 → 開放敗部復活投票 → 公布復活結果（復活作品自動加入複審）→ 閱讀作品 → 開放複審投票 → 截止並逐部開票。往回切到敗部復活階段時，若復活名單改變，複審選票會被清除。</p></div>
     </section>
+
+    ${hostExtrasPanel(a)}
 
     <section class="grid g-2">
       <div class="panel">
@@ -990,6 +1227,33 @@ function pageAdmin() {
   bindAdmin();
 }
 
+// 主持人也要投票＋閱讀作品狀態
+function hostExtrasPanel(a) {
+  const me = S.me && !S.me.pending ? S.me : null;
+  const textsReady = S.texts ?? 0;
+  const allWorks = a.works.finalist.length + a.works.revival.length;
+  return `<section class="grid g-2">
+    <div class="panel" style="border-color:rgba(58,160,255,.45)">
+      <div class="panel-head"><h2 class="panel-title">主持人也要投票</h2><span class="hint">主持人直接加入評審，不需要核准</span></div>
+      <div class="panel-body">${me
+        ? `<p>你在這台裝置的評審身分是 <b>${esc(me.name)}</b>　<span class="chip ${me.revival ? 'chip-gold' : 'chip-dim'}">復活${me.revival ? '已投' : '未投'}</span> <span class="chip ${me.final ? 'chip-blue' : 'chip-dim'}">複審${me.final ? '已投' : '未投'}</span></p>
+           <p class="row" style="margin-top:12px"><a class="btn btn-gold" href="#/vote">前往投票</a><a class="btn btn-ghost" href="#/read">閱讀作品</a></p>
+           <p class="hint" style="margin-top:8px">跟其他評審一樣，在「我要投票」投票，計入與會人數。</p>`
+        : a.phase === 'final_result'
+          ? '<p class="hint">投票已經結束。</p>'
+          : `<form id="selfJoin" class="row" novalidate><input class="field" id="selfName" maxlength="20" value="主持人" aria-label="你的評審名字" style="max-width:200px" /><button class="btn btn-primary" type="submit">我也要投票</button></form>
+             <p class="hint" style="margin-top:8px">加入後這台裝置就是你的選票，到「我要投票」投票即可。開票明細會顯示這個名字。</p>`}</div>
+    </div>
+    <div class="panel">
+      <div class="panel-head"><h2 class="panel-title gold">閱讀作品</h2><span class="hint">作品全文 ${textsReady} / ${allWorks} 部</span></div>
+      <div class="panel-body">
+        <p class="small">切到「閱讀作品」階段後，已核准的評審可以在手機上閱讀所有複審作品全文（含復活作品）。全文只給評審與主持人，不會公開。</p>
+        <p class="row" style="margin-top:12px"><a class="btn btn-ghost" href="#/read">預覽閱讀頁</a></p>
+      </div>
+    </div>
+  </section>`;
+}
+
 // 等待核准的加入／換裝置申請
 function approvalPanel(a) {
   const list = a.pending ?? [];
@@ -1025,10 +1289,10 @@ function revealPanel(a) {
     nextLabel = '揭曉下一部';
   } else if (a.phase === 'final_result') {
     stage = 'final'; title = '複審開票';
-    total = a.final.ballots; k = Math.min(rev.final, total);
-    const nx = a.final.detail?.[k];
-    nextText = nx ? `下一張：${esc(nx.label)}` : '全部選票都已開出。';
-    nextLabel = '開下一張';
+    total = a.final.total; k = Math.min(rev.final, total);
+    const nx = a.final.works.find((w) => w.id === a.final.order[k]);
+    nextText = nx ? `下一部：${q(nx.title)}（大螢幕會每 3 秒加上一位評審的分數，約 ${Math.ceil((a.final.ballots * 3 + 3) / 5) * 5} 秒）` : '全部作品都已開出。';
+    nextLabel = '開下一部';
   } else return '';
   const done = k >= total;
   return `<section class="panel" style="border-color:rgba(255,59,78,.5)">
@@ -1089,6 +1353,19 @@ function bindAdmin() {
   main.querySelectorAll('[data-reject]').forEach((b) => b.addEventListener('click', async () => {
     if (await confirmDialog({ title: '拒絕申請', body: `要拒絕「${esc(b.dataset.name)}」的申請嗎？`, ok: '拒絕', danger: true })) adminCall('/api/admin/reject', { id: b.dataset.reject }, '已拒絕');
   }));
+  main.querySelector('#selfJoin')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const btn = e.target.querySelector('button');
+    btn.disabled = true;
+    try {
+      const r = await api('/api/admin/self-join', { method: 'POST', body: { name: main.querySelector('#selfName').value }, admin: true });
+      if (r.token) { token = r.token; store.set(LS_VOTER, token); }
+      A = r.state;
+      await refresh();
+      lastSig = ''; render(true);
+      toast(`已用「${r.name}」加入評審，可以投票了`);
+    } catch (err) { toast(err.message, true); btn.disabled = false; }
+  });
   main.querySelector('#requireApproval').addEventListener('change', (e) => adminCall('/api/admin/settings', { requireApproval: e.target.checked }));
   main.querySelector('#backupNow').addEventListener('click', () => adminCall('/api/admin/backup', {}, '已備份'));
   main.querySelectorAll('[data-restore]').forEach((b) => b.addEventListener('click', async () => {
@@ -1113,7 +1390,7 @@ function bindAdmin() {
     const label = A.phases.find((x) => x.id === p).label;
     const backwards = A.phases.findIndex((x) => x.id === p) < A.phases.findIndex((x) => x.id === A.phase);
     const warn = backwards && A.final.ballots && ['waiting', 'revival'].includes(p) ? `<br><br><b style="color:#FF8A96">復活名單會重新計算，已投的 ${A.final.ballots} 張複審選票將被清除。</b>` : '';
-    const extra = p === 'revival_result' ? '<br><br>敗部復活將截止，達門檻的作品會加入複審名單。' : p === 'final_result' ? '<br><br>複審將截止，所有人的畫面會開始開票。' : '';
+    const extra = p === 'revival_result' ? '<br><br>敗部復活將截止，達門檻的作品會加入複審名單。' : p === 'reading' ? '<br><br>評審的手機會開放閱讀所有複審作品全文（含復活作品），這段時間也開放新評審加入。' : p === 'final_result' ? '<br><br>複審將截止，所有人的畫面會開始開票。' : '';
     if (await confirmDialog({ title: '切換階段', body: `要切換到「${esc(label)}」嗎？${extra}${warn}`, ok: `切換到${label}`, danger: Boolean(warn) })) {
       adminCall('/api/admin/phase', { phase: p }, `已切換到「${label}」`);
     }

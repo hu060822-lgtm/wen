@@ -1,11 +1,12 @@
 // 純計票邏輯：不碰 I/O，方便測試。
 
-export const PHASES = ['waiting', 'revival', 'revival_result', 'final', 'final_result'];
+export const PHASES = ['waiting', 'revival', 'revival_result', 'reading', 'final', 'final_result'];
 
 export const PHASE_LABEL = {
   waiting: '準備中',
   revival: '敗部復活投票中',
   revival_result: '敗部復活結果公布',
+  reading: '閱讀作品',
   final: '複審投票中',
   final_result: '複審開票',
 };
