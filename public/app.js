@@ -365,7 +365,7 @@ function pageGuide() {
         ${step(2, '核准評審', '評審申請加入時，後台最上方會出現「等待核准」。確認是現場的評審本人再按「核准」，不認識的名字就按「拒絕」。')}
         ${step(3, '開放敗部復活投票', '在「階段控制」按「敗部復活投票中」。投票進行中，後台會列出還沒投票的人；開放後就不能再有新評審加入。')}
         ${step(4, '公布敗部復活結果', '切到「敗部復活結果公布」，按「揭曉下一部」（或鍵盤 → 、空白鍵）一部一部公布；按錯可以按「收回上一個」（或 ←）。')}
-        ${step(5, '複審投票與開票', '切到「複審投票中」讓評審給分，全員投完後切到「複審開票」。開票方式可選「逐張開票」或「頒獎式（由最後一名往前）」。')}
+        ${step(5, '複審投票與開票', '切到「複審投票中」讓評審給分，全員投完後切到「複審開票」，每按一次「開下一張」就開出一位評審的選票，大螢幕上的排名即時換位，就像選舉開票。')}
         ${step(6, '活動結束', '開完票可以在開票頁「下載結果公告圖」，也可以在後台「匯出 CSV」保存完整選票。')}
       </ol>
       <div class="panel-body g-tip"><b>出狀況時：</b>每次換階段、清除資料前都會自動備份，後台「自動備份」可以一鍵還原。所有主持人操作都會記錄在「最新動態」。</div>
@@ -673,10 +673,7 @@ function revivalResultHtml() {
 function pageResults() {
   const t = S.final.tally;
   let finalHtml;
-  const rankMode = S.final.mode === 'ranks' && S.phase === 'final_result';
-  if (t && rankMode) {
-    finalHtml = rankBoardHtml();
-  } else if (!t) {
+  if (!t) {
     finalHtml = `<section class="panel"><div class="panel-head"><h2 class="panel-title">複審開票</h2></div><div class="panel-body">${emptyBox(S.phase === 'final' ? '複審投票進行中' : '複審尚未開始', S.phase === 'final' ? `已收到 ${S.final.ballots} / ${S.voters.length} 張選票。主持人截止投票後開始開票。` : `複審作品共 ${S.final.works.length} 部。`)}</div></section>`;
   } else {
     const live = S.phase === 'final';
@@ -733,17 +730,7 @@ function pageResults() {
   }));
 
   main.querySelector('#posterBtn')?.addEventListener('click', makePoster);
-  if (t && rankMode) {
-    const key = JSON.stringify(['ranks', S.final.works.map((w) => w.id)]);
-    const k = S.final.revealed;
-    if (prevView.finalKey === key && k > prevView.finalStep) {
-      if (k === S.final.revealTotal) { sfx.play('fanfare'); setTimeout(() => confetti(), 600); } else sfx.play('tick');
-    }
-    requestAnimationFrame(() => requestAnimationFrame(() => {
-      main.querySelectorAll('#rankList li.latest .track i').forEach((i) => { i.style.width = `${i.dataset.w}%`; });
-    }));
-    prevView.finalKey = key; prevView.finalStep = k;
-  } else if (t) {
+  if (t) {
     const key = JSON.stringify([S.phase, S.final.works.map((w) => w.id)]);
     const k = S.final.detail.length;
     const from = prevView.finalKey === key && prevView.finalStep <= k ? prevView.finalStep : (S.phase === 'final_result' ? Math.max(0, k - 1) : k);
@@ -754,46 +741,6 @@ function pageResults() {
     }
     prevView.finalKey = key; prevView.finalStep = k;
   }
-}
-
-// 頒獎式揭曉：由最後一名往第一名公布。伺服器只送出已揭曉名次的資料。
-function rankBoardHtml() {
-  const t = S.final.tally;
-  const k = S.final.revealed;
-  const n = S.final.revealTotal;
-  const done = k >= n;
-  const maxTotal = Math.max(1, S.final.ballots * S.final.works.length);
-  const latestIdx = done ? -1 : n - k; // 最新揭曉的那一列
-  const latest = k && !done ? t.rows[latestIdx] : null;
-  const champ = done ? t.rows.filter((r) => r.rank === 1) : [];
-  const flash = done
-    ? `第一名：${champ.map((r) => q(r.title)).join('、')}${champ.length > 1 ? '（並列）' : ''}，${champ[0]?.total ?? 0} 分！`
-    : latest ? `第 ${latest.rank} 名：${q(latest.title)}，${latest.total} 分　<span class="left">還剩 <b class="num">${n - k}</b> 個名次</span>`
-      : '等待主持人從最後一名開始揭曉…';
-  return `<section class="panel">
-    <div class="panel-head"><h2 class="panel-title red">複審名次揭曉</h2>
-      <span class="row">${done ? '<span class="chip chip-ok">揭曉完畢</span>' : '<span class="chip chip-red">由後往前揭曉中</span>'}${done ? '<button class="btn btn-gold btn-sm" id="posterBtn">下載結果公告圖</button>' : ''}</span></div>
-    <div class="panel-body" style="padding-bottom:8px">
-      <div class="progress"><span class="small muted">已揭曉</span><b class="num" style="font-size:22px">${k}</b><span class="small muted">/ ${n} 名</span><div class="track"><i style="width:${n ? (k / n) * 100 : 0}%"></i></div></div>
-      <div class="flash" style="margin-top:12px"><span class="tag"><span class="dot pulse"></span>揭曉</span><span class="msg">${flash}</span></div>
-    </div>
-    <ol class="board rank-list" id="rankList">${t.rows.map((r, i) => r.hidden
-      ? `<li class="hidden-row"><span class="rk">${r.position}</span><span class="name"><b class="muted">？？？</b><span class="track"><i style="width:0"></i></span></span><span class="tot"><span class="tv muted">?</span></span></li>`
-      : `<li class="${r.rank === 1 && done ? 'p1' : ''}${i === latestIdx ? ' latest' : ''}"><span class="rk">${r.rank}</span>
-          <span class="name"><b>${q(r.title)} ${r.revived ? '<span class="chip chip-gold">復活</span>' : ''}${done && r.tied ? ' <span class="chip chip-red">並列</span>' : ''}</b><span class="track"><i data-w="${(r.total / maxTotal) * 100}" style="width:${i === latestIdx ? 0 : (r.total / maxTotal) * 100}%"></i></span></span>
-          <span class="tot"><span class="tv">${r.total}</span><small>分</small></span></li>`).join('')}
-    </ol>
-  </section>
-  ${done && S.final.detail?.length ? detailHtml(t) : ''}`;
-}
-
-function detailHtml(t) {
-  return `<section class="panel">
-    <div class="panel-head"><h2 class="panel-title">開票明細</h2><span class="hint">每位評審給各作品的分數${S.settings.publicNames ? '' : '（評審匿名）'}</span></div>
-    <div class="table-wrap"><table class="mx"><thead><tr><th>作品</th>${S.final.detail.map((b) => `<th>${esc(b.label)}</th>`).join('')}<th>總分</th></tr></thead>
-      <tbody>${t.rows.map((r) => `<tr><td>${q(r.title)}</td>${S.final.detail.map((b) => `<td class="n ${b.scores[r.id] === t.works ? 'hi' : ''}">${b.scores[r.id] ?? ''}</td>`).join('')}<td class="n"><b>${r.total}</b></td></tr>`).join('')}</tbody>
-    </table></div>
-  </section>`;
 }
 
 // ---------- 結果公告圖：在瀏覽器內用 canvas 畫，不上傳到任何地方 ----------
@@ -992,9 +939,6 @@ function pageAdmin() {
       <div class="panel">
         <div class="panel-head"><h2 class="panel-title">複審</h2><span class="hint">已投 ${a.final.ballots} / ${a.voters.length}・作品 ${a.final.works.length} 部</span></div>
         <div class="panel-body stack" style="--gap:16px">
-          <div><p class="label">複審開票方式</p>
-          <div class="seg" role="group" aria-label="複審開票方式"><button data-mode="ballots" aria-pressed="${a.settings.finalMode !== 'ranks'}">逐張開票</button><button data-mode="ranks" aria-pressed="${a.settings.finalMode === 'ranks'}">頒獎式（由最後一名往前）</button></div>
-          <p class="hint" style="margin-top:4px">逐張開票：一張一張開出選票，排名即時換位。頒獎式：直接從最後一名往第一名公布，開完才公布明細。切換方式會從頭揭曉。</p></div>
           <label class="toggle"><input type="checkbox" id="liveFinal" ${a.settings.liveFinal ? 'checked' : ''}><span class="sw"></span><span><b>投票中即時顯示總分</b><br><span class="hint">關閉時，要等「截止並開票」才會公布分數（建議關閉）。</span></span></label>
           <label class="toggle"><input type="checkbox" id="publicNames" ${a.settings.publicNames ? 'checked' : ''}><span class="sw"></span><span><b>開票明細顯示評審名字</b><br><span class="hint">關閉時以「評審 A、B、C」匿名顯示。</span></span></label>
           <label class="toggle"><input type="checkbox" id="showVoted" ${a.settings.showVoted ? 'checked' : ''}><span class="sw"></span><span><b>公開誰已投票</b><br><span class="hint">開啟時，總覽、開票頁與最新動態會顯示每位評審是否已投票；關閉時只有主持人看得到。</span></span></label>
@@ -1079,13 +1023,6 @@ function revealPanel(a) {
     const nx = rows[k];
     nextText = nx ? `下一部：${q(nx.title)}（${nx.votes} 票，${nx.revived ? '將復活' : '將淘汰'}）` : '全部作品都已揭曉。接著可以切換到「複審投票中」。';
     nextLabel = '揭曉下一部';
-  } else if (a.phase === 'final_result' && a.final.mode === 'ranks') {
-    stage = 'final'; title = '複審名次揭曉（由最後一名往前）';
-    const rows = a.final.tally?.rows ?? [];
-    total = rows.length; k = Math.min(rev.final, total);
-    const nx = rows[total - k - 1];
-    nextText = nx ? `下一個：第 ${nx.rank} 名 ${q(nx.title)}（${nx.total} 分）` : '全部名次都已揭曉。';
-    nextLabel = '揭曉下一個名次';
   } else if (a.phase === 'final_result') {
     stage = 'final'; title = '複審開票';
     total = a.final.ballots; k = Math.min(rev.final, total);
@@ -1189,9 +1126,6 @@ function bindAdmin() {
   main.querySelectorAll('[data-th]').forEach((b) => b.addEventListener('click', () => adminCall('/api/admin/settings', { threshold: b.dataset.th }, '已更新門檻')));
   main.querySelector('#liveFinal').addEventListener('change', (e) => adminCall('/api/admin/settings', { liveFinal: e.target.checked }));
   main.querySelector('#publicNames').addEventListener('change', (e) => adminCall('/api/admin/settings', { publicNames: e.target.checked }));
-  main.querySelectorAll('[data-mode]').forEach((b) => b.addEventListener('click', () => {
-    if (b.dataset.mode !== A.settings.finalMode) adminCall('/api/admin/settings', { finalMode: b.dataset.mode }, '已切換開票方式');
-  }));
   main.querySelector('#showVoted').addEventListener('change', (e) => adminCall('/api/admin/settings', { showVoted: e.target.checked }));
   main.querySelector('#saveWorks').addEventListener('click', async () => {
     const lines = (id) => main.querySelector(id).value.split('\n').map((s) => s.trim()).filter(Boolean);

@@ -322,12 +322,6 @@ body.fs .qr-body img { width: 260px; height: 260px; }
 .confirm-list { margin: 12px 0; padding-left: 20px; max-height: 50vh; overflow: auto; }
 .confirm-list li { padding: 4px 0; }
 .confirm-list .num { display: inline-block; min-width: 28px; color: var(--gold); font-size: 20px; }
-.rank-list { height: auto !important; }
-.rank-list li { position: relative; transform: none !important; }
-.rank-list li.hidden-row { opacity: .45; }
-.rank-list li.latest { animation: rankIn .6s ease-out; box-shadow: inset 3px 0 0 var(--signal, #FF3B4E); }
-@keyframes rankIn { from { opacity: 0; transform: translateY(-8px); } to { opacity: 1; transform: none; } }
-@media (prefers-reduced-motion: reduce) { .rank-list li.latest { animation: none; } }
 .modal { background: #0C1528; max-height: 90vh; overflow: auto; }
 .board .tot { white-space: nowrap; }
 .confirm-list { list-style: none; padding-left: 0; }
