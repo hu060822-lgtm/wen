@@ -255,6 +255,8 @@ function publicState(voterId, isAdmin = false, pendingId = null) {
     log: state.log.slice(0, 20),
     reveal: isAdmin ? state.reveal : undefined,
     revivalLocked: revivalLocked(),
+    ...(isAdmin ? { screenPwSet: Boolean(state.screenAuth?.hash) } : {}),
+    screenGen: state.screenGen ?? 0,
     // 只有作品編號與頁碼；全文仍然只從 /api/texts 給主持人與評審
     screen: { ...state.screen, id: finalWorks(state).some((w) => w.id === state.screen.id) ? state.screen.id : null },
     pending: isAdmin ? Object.entries(state.pending).sort((a, b) => a[1].at.localeCompare(b[1].at))
@@ -326,6 +328,18 @@ function requireAdmin(req) {
   if (!auth.verify(req.headers['x-admin-token'])) fail(401, '請重新登入主持人後台');
 }
 
+// ---- 投影模式：給投影電腦的獨立密碼。只能看作品藝廊與大螢幕文本、翻頁，沒有任何後台權限 ----
+// 簽章金鑰由投影密碼衍生：主持人改密碼或停用後，所有投影電腦的登入立刻失效
+function screenAuth() {
+  const h = state.screenAuth?.hash;
+  return h ? createAdminAuth(`wen-screen:${state.secret}:${h}`) : null;
+}
+const screenHash = (salt, pw) => crypto.createHash('sha256').update(`${salt}:${pw}`).digest('hex');
+function isScreen(req) { return Boolean(screenAuth()?.verify(req.headers['x-screen-token'])); }
+function requireScreen(req) {
+  if (!isScreen(req) && !auth.verify(req.headers['x-admin-token'])) fail(401, '請重新輸入投影密碼');
+}
+
 const cleanTitle = (s) => cleanText(s, 80);
 
 const JOIN_CLOSED = {
@@ -382,7 +396,7 @@ const routes = {
 
   // 作品全文：只給已核准的評審（「閱讀作品」階段開始後）與主持人；未加入、等待核准的人拿不到。
   'GET /api/texts': (req) => {
-    const isAdmin = auth.verify(req.headers['x-admin-token']);
+    const isAdmin = auth.verify(req.headers['x-admin-token']) || isScreen(req);
     if (!isAdmin) {
       rateLimit('vote', req);
       voterFrom(req) ?? notApproved(req) ?? fail(401, '請先加入評審，主持人核准後就能閱讀作品');
@@ -676,6 +690,59 @@ const routes = {
     return publicState(null, true);
   },
 
+  // 主持人設定（或停用）投影密碼
+  'POST /api/admin/screen-password': async (req) => {
+    requireAdmin(req);
+    const { password } = await readJson(req);
+    state.screenGen = (state.screenGen ?? 0) + 1;  // 讓已登入的投影電腦重新檢查
+    if (password === null || password === '') {
+      state.screenAuth = null;
+      await commit('主持人停用了投影模式');
+      return publicState(null, true);
+    }
+    if (typeof password !== 'string' || password.length < 6 || password.length > 64) fail(400, '投影密碼要 6 到 64 個字');
+    if (auth.checkPassword(password)) fail(400, '投影密碼不能跟主持人密碼一樣');
+    const salt = crypto.randomBytes(12).toString('hex');
+    state.screenAuth = { salt, hash: screenHash(salt, password) };
+    await commit('主持人設定了新的投影密碼（之前登入的投影電腦需要重新輸入）');
+    return publicState(null, true);
+  },
+
+  // 投影電腦登入：和主持人登入共用暴力破解限制
+  'POST /api/screen/login': async (req) => {
+    const ip = clientIp(req, TRUST_PROXY);
+    const locked = limits.login.blocked(ip) || limits.loginAll.blocked('all');
+    if (locked) fail(429, `密碼錯誤太多次，請 ${locked} 秒後再試`);
+    const { password } = await readJson(req);
+    const sa = state.screenAuth;
+    const ok = sa && typeof password === 'string' && password.length <= 64
+      && crypto.timingSafeEqual(Buffer.from(screenHash(sa.salt, password), 'hex'), Buffer.from(sa.hash, 'hex'));
+    if (!ok) {
+      const wait = Math.max(limits.login.hit(ip), limits.loginAll.hit('all'));
+      if (wait) fail(429, `密碼錯誤太多次，請 ${wait} 秒後再試`);
+      fail(401, sa ? '投影密碼錯誤' : '主持人還沒有設定投影密碼');
+    }
+    limits.login.clear(ip);
+    return { token: screenAuth().issue() };
+  },
+
+  // 投影電腦只能翻頁與回報頁數，不能換作品、不能碰其他設定
+  'POST /api/screen': async (req) => {
+    requireScreen(req);
+    const body = await readJson(req);
+    const sc = state.screen;
+    if (!sc.id) fail(409, '目前沒有投放作品');
+    if ('pages' in body && body.for === sc.id) {
+      if (!Number.isInteger(body.pages) || body.pages < 1 || body.pages > 500) fail(400, '頁數錯誤');
+      sc.pages = body.pages;
+    }
+    if ('step' in body) { if (![-1, 1].includes(body.step)) fail(400, '翻頁錯誤'); sc.page += body.step; }
+    sc.page = Math.max(0, Math.min(sc.page, sc.pages - 1));
+    await commit(null);
+    return { screen: sc };
+  },
+  'GET /api/screen/check': (req) => { requireScreen(req); return { ok: true }; },
+
   // 主持人自己也是評審：在後台直接加入（已登入主持人，不需要再核准），這台裝置之後就能到「我要投票」投票。
   'POST /api/admin/self-join': async (req) => {
     requireAdmin(req);
@@ -861,7 +928,7 @@ async function handle(req, res) {
   const origin = req.headers.origin;
   if (origin && ALLOWED.includes(origin)) {
     res.setHeader('access-control-allow-origin', origin);
-    res.setHeader('access-control-allow-headers', 'content-type, x-voter-token, x-admin-token');
+    res.setHeader('access-control-allow-headers', 'content-type, x-voter-token, x-admin-token, x-screen-token');
     res.setHeader('vary', 'origin');
   }
   setSecurityHeaders(res);

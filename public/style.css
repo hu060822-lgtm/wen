@@ -488,3 +488,4 @@ body.fs .scr-fs:hover { opacity: 1; }
 .scr-ctl .btn { min-height: 52px; font-size: 16px; }
 .scr-ctl-pos { font-size: 14px; color: var(--text-2); text-align: center; }
 .scr-ctl-pos .num { font-size: 22px; color: var(--text); }
+.scr-pw { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--rule); }
