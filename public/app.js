@@ -4,6 +4,7 @@ const main = document.getElementById('main');
 const LS_VOTER = 'wen.voterToken';
 const SS_ADMIN = 'wen.adminToken';  // 只存登入憑證，不存密碼
 const LS_DRAFT = 'wen.draft';
+const LS_SCREEN = 'wen.screenToken';  // 投影模式（投影電腦用，只能看作品與大螢幕文本）
 const SS_UPDATED = 'wen.updated';
 
 const store = {
@@ -14,7 +15,10 @@ const store = {
 let S = null;            // 公開狀態
 let A = null;            // 管理員狀態
 let token = store.get(LS_VOTER);
-let adminKey = store.get(SS_ADMIN, sessionStorage);  // 主持人登入憑證（有效 12 小時）
+let adminKey = store.get(SS_ADMIN, sessionStorage);
+let screenKey = store.get(LS_SCREEN);
+let lastScreenId = null;
+let screenBack = null;  // 主持人登入憑證（有效 12 小時）
 store.set('wen.adminKey', null, sessionStorage);       // 舊版存的是密碼，清掉
 let lastSig = '';
 let pendingRender = false;
@@ -43,6 +47,7 @@ async function api(path, { method = 'GET', body, admin = false } = {}) {
   const headers = { 'content-type': 'application/json' };
   if (token) headers['x-voter-token'] = token;
   if (admin) headers['x-admin-token'] = adminKey ?? '';
+  if (screenKey) headers['x-screen-token'] = screenKey;
   let res;
   try {
     res = await fetch(API + path, { method, headers, body: body ? JSON.stringify(body) : undefined });
@@ -105,6 +110,7 @@ async function doRefresh() {
     lastSeen = S.version;
     checkBuild(S.build);
     if (token && !S.me) { token = null; store.set(LS_VOTER, null); } // 已被主持人移除
+    followScreen();
     if (route() === '/admin' && adminKey) {
       try {
         const before = A?.pending?.length ?? 0;
@@ -219,7 +225,7 @@ function pageSig() {
   if (r === '/results') return JSON.stringify([r, S.phase, S.revival, S.final, S.settings, ['revival', 'final'].includes(S.phase) ? S.voters : 0]);
   if (r === '/admin') return JSON.stringify([r, adminKey ? A?.version : 'login', S.me?.id]);
   // 閱讀中不因其他人投票而重畫，避免捲動位置跳掉
-  if (r === '/screen') return JSON.stringify([r, S.screen, S.title, TX?.key, Boolean(TX?.works), TX?.error, Boolean(adminKey), innerWidth, innerHeight]);
+  if (r === '/screen') return JSON.stringify([r, S.screen, S.title, TX?.key, Boolean(TX?.works), TX?.error, Boolean(adminKey), Boolean(screenKey), innerWidth, innerHeight]);
   if (r.startsWith('/read')) return JSON.stringify([r, TX?.key, Boolean(TX?.works), TX?.error, textsKey(), S.phase === 'final', Boolean(S.me?.final)]);
   return JSON.stringify([r, S.version]);
 }
@@ -376,7 +382,7 @@ function pageGuide() {
         ${step(2, '核准評審', '評審申請加入時，後台最上方會出現「等待核准」。確認是現場的評審本人再按「核准」，不認識的名字就按「拒絕」。')}
         ${step(3, '開放敗部復活投票', '在「階段控制」按「敗部復活投票中」。投票進行中，後台會列出還沒投票的人；開放後就不能再有新評審加入。')}
         ${step(4, '公布敗部復活結果', '切到「敗部復活結果公布」，按「揭曉下一部」（或鍵盤 → 、空白鍵）一部一部公布；按錯可以按「收回上一個」（或 ←）。')}
-        ${step(5, '閱讀作品', '敗部復活揭曉完後切到「閱讀作品」，評審手機會開放複審作品全文，這段時間也可以加入新評審。主持人自己要投票的話，在後台「主持人也要投票」加入即可。要把作品投到大螢幕上一起讀：投影電腦登入後台，按「在這台電腦開啟投影畫面」，再用手機後台的「大螢幕投放文本」選作品、翻頁、調字級。')}
+        ${step(5, '閱讀作品', '敗部復活揭曉完後切到「閱讀作品」，評審手機會開放複審作品全文，這段時間也可以加入新評審。主持人自己要投票的話，在後台「主持人也要投票」加入即可。要把作品投到大螢幕上一起讀：先在後台「大螢幕投放文本」設定投影密碼，投影電腦打開網址後面加 #/screen（頁尾「投影模式」）輸入投影密碼，再用手機後台選作品、翻頁、調字級。投影電腦沒有後台權限。')}
         ${step(6, '複審投票與開票', '切到「複審投票中」讓評審給分，全員投完後切到「複審開票」，每按一次「開下一部」就開出一部作品，大螢幕每 1.5 秒加上一位評審的分數，排名即時換位；最後有同分就進行驟死賽。')}
         ${step(7, '活動結束', '開完票可以在開票頁「下載結果公告圖」，也可以在後台「匯出 CSV」保存完整選票。')}
       </ol>
@@ -434,7 +440,7 @@ function readerPrefs() {
   try { const p = JSON.parse(store.get(LS_READER) ?? '{}'); return { size: FS_STEPS[p.size] ? p.size : 1, paper: Boolean(p.paper) }; } catch { return { size: 1, paper: false }; }
 }
 function textsKey() {
-  return JSON.stringify([phaseIndex() >= phaseIndex('reading'), S.final.works.map((w) => w.id + w.title), S.me?.id ?? '', S.me?.pending ?? false, Boolean(adminKey)]);
+  return JSON.stringify([phaseIndex() >= phaseIndex('reading'), S.final.works.map((w) => w.id + w.title), S.me?.id ?? '', S.me?.pending ?? false, Boolean(adminKey), Boolean(screenKey)]);
 }
 async function loadTexts() {
   const key = textsKey();
@@ -444,13 +450,14 @@ async function loadTexts() {
     const r = await api('/api/texts', { admin: Boolean(adminKey) });
     if (TX.key === key) TX = { key, works: r.works };
   } catch (e) {
+    if (e.status === 401 && screenKey) { screenLogout('投影密碼已變更，請重新輸入'); return; }
     if (TX.key === key) TX = { key, error: e.message };
   }
   if (route().startsWith('/read') || route() === '/screen') { lastSig = ''; render(true); }
 }
 
 function readGate() {
-  if (adminKey) return '';
+  if (adminKey || screenKey) return '';
   const head = (h, lead) => `<section class="hero" style="grid-template-columns:1fr"><div><p class="eyebrow"><span class="dot pulse"></span>READING ROOM・閱讀作品</p><h1 style="font-size:clamp(28px,5vw,40px)">${h}</h1><p class="lead">${lead}</p></div></section>`;
   if (phaseIndex() < phaseIndex('reading')) {
     return `<div class="stack" style="max-width:640px;margin:0 auto">${head('閱讀作品尚未開放', '敗部復活結果公布後，主持人會開放「閱讀作品」。屆時這裡會出現所有複審作品的全文，包含成功復活的作品。')}</div>`;
@@ -607,13 +614,28 @@ function scrPaginate(items, box) {
 }
 
 function pageScreen() {
-  if (!adminKey) {
+  if (!adminKey && !screenKey) {
     main.innerHTML = `<div class="scr scr-idle"><div class="scr-idle-in">
-      <p class="eyebrow"><span class="dot pulse"></span>大螢幕投放文本</p>
-      <h1>請先在這台電腦登入主持人後台</h1>
-      <p class="lead">作品全文只給主持人與評審，所以投影畫面要在已登入主持人的電腦上開啟。登入後在後台按「在這台電腦開啟投影畫面」。</p>
-      <p style="margin-top:24px"><a class="btn btn-primary" href="#/admin">登入主持人後台</a></p>
+      <p class="eyebrow"><span class="dot pulse"></span>投影模式</p>
+      <h1>輸入投影密碼</h1>
+      <p class="lead">投影模式只能顯示作品藝廊與主持人投放的文本，沒有任何後台權限。投影密碼由主持人在後台設定。</p>
+      <form id="scrLogin" class="row" style="margin-top:12px;justify-content:center" novalidate>
+        <input class="field" id="scrPw" type="password" autocomplete="off" aria-label="投影密碼" placeholder="投影密碼" style="max-width:260px" />
+        <button class="btn btn-primary" type="submit">進入投影模式</button>
+      </form>
+      <p class="small" id="scrErr" role="alert" style="color:#FF8A96;min-height:1.5em"></p>
     </div></div>`;
+    main.querySelector('#scrLogin').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const btn = e.target.querySelector('button'); btn.disabled = true;
+      try {
+        const r = await api('/api/screen/login', { method: 'POST', body: { password: main.querySelector('#scrPw').value } });
+        screenKey = r.token; store.set(LS_SCREEN, screenKey);
+        lastScreenId = S.screen?.id ?? null;
+        TX = null; lastSig = ''; render(true);
+        toast('已進入投影模式');
+      } catch (err) { main.querySelector('#scrErr').textContent = err.message; btn.disabled = false; }
+    });
     return;
   }
   if (TX?.key !== textsKey()) loadTexts();
@@ -626,6 +648,8 @@ function pageScreen() {
       <p class="eyebrow"><span class="dot pulse"></span>LITERARY AWARD VOL.7</p>
       <h1>${esc(S.title)}</h1>
       <p class="lead">${loading ? '正在載入作品…' : TX?.error ? esc(TX.error) : '大螢幕待命中。主持人在後台「大螢幕投放文本」選一部作品，就會顯示在這裡。'}</p>
+      <p class="row" style="justify-content:center;margin-top:8px"><a class="btn btn-ghost" href="#/read">作品藝廊</a><a class="btn btn-ghost" href="#/results">開票結果</a><a class="btn btn-ghost" href="#/">總覽</a>${screenKey ? '<button class="btn btn-ghost" id="scrOut">登出投影模式</button>' : ''}</p>
+      ${screenKey ? '<p class="hint">這台電腦已在投影模式：主持人投放作品時會自動切到這個畫面，停止投放後回到原本的頁面。</p>' : ''}
     </div></div>`;
     bindScreen();
     return;
@@ -645,24 +669,44 @@ function pageScreen() {
   const rep = `${key}|${pages.length}`;
   if (sc.pages !== pages.length && scrReported !== rep) {
     scrReported = rep;
-    api('/api/admin/screen', { method: 'POST', body: { pages: pages.length, for: w.id }, admin: true }).catch(() => {});
+    api('/api/screen', { method: 'POST', body: { pages: pages.length, for: w.id }, admin: Boolean(adminKey) }).catch(() => {});
   }
   bindScreen();
 }
 function bindScreen() {
   main.querySelector('#scrFs')?.addEventListener('click', toggleFullscreen);
+  main.querySelector('#scrOut')?.addEventListener('click', () => screenLogout('已登出投影模式'));
+}
+function screenLogout(msg) {
+  screenKey = null; store.set(LS_SCREEN, null); TX = null; lastSig = ''; render(true);
+  if (msg) toast(msg);
+}
+// 投影模式的電腦：主持人一投放作品就自動切到大螢幕文本，停止投放後回到原本的頁面（例如開票結果）
+let screenGen = null;
+function followScreen() {
+  // 主持人更換或停用投影密碼：投影電腦馬上檢查，失效就登出並清掉記憶體中的全文
+  if (screenKey && screenGen !== null && S.screenGen !== screenGen) {
+    api('/api/screen/check').catch((e) => { if (e.status === 401) screenLogout('投影密碼已變更，請重新輸入'); });
+  }
+  screenGen = S.screenGen;
+  const id = S.screen?.id ?? null;
+  const was = lastScreenId;
+  lastScreenId = id;
+  if (!screenKey || id === was) return;
+  if (id && route() !== '/screen') { screenBack = location.hash || '#/'; location.hash = '#/screen'; }
+  else if (!id && route() === '/screen' && screenBack) { const b = screenBack; screenBack = null; location.hash = b; }
 }
 function toggleFullscreen() {
   if (document.fullscreenElement) document.exitFullscreen?.(); else document.documentElement.requestFullscreen?.().catch(() => {});
 }
 // 投影電腦上也能翻頁：← → 、PageUp / PageDown（簡報筆）、空白鍵；F 全螢幕
 document.addEventListener('keydown', (e) => {
-  if (route() !== '/screen' || !adminKey || e.altKey || e.ctrlKey || e.metaKey) return;
+  if (route() !== '/screen' || !(adminKey || screenKey) || e.altKey || e.ctrlKey || e.metaKey) return;
   if (e.key === 'f' || e.key === 'F') { e.preventDefault(); toggleFullscreen(); return; }
   const step = { ArrowRight: 1, ArrowDown: 1, PageDown: 1, ' ': 1, ArrowLeft: -1, ArrowUp: -1, PageUp: -1 }[e.key];
   if (!step || !S.screen?.id) return;
   e.preventDefault();
-  api('/api/admin/screen', { method: 'POST', body: { step }, admin: true }).catch((err) => toast(err.message, true));
+  api('/api/screen', { method: 'POST', body: { step }, admin: Boolean(adminKey) }).catch((err) => toast(err.message, true));
 });
 window.addEventListener('resize', () => { if (route() === '/screen') { clearTimeout(window.__scrT); window.__scrT = setTimeout(() => render(), 200); } });
 
@@ -1451,7 +1495,7 @@ function hostExtrasPanel(a) {
     <div class="panel">
       <div class="panel-head"><h2 class="panel-title gold">閱讀作品</h2><span class="hint">作品全文 ${textsReady} / ${allWorks} 部</span></div>
       <div class="panel-body">
-        <p class="small">切到「閱讀作品」階段後，已核准的評審可以在手機上閱讀所有複審作品全文（含復活作品）。全文只給評審與主持人，不會公開。</p>
+        <p class="small">切到「閱讀作品」階段後，已核准的評審可以在手機上閱讀所有複審作品全文（含復活作品）。全文只給評審、主持人和投影模式的電腦，不會公開。</p>
         <p class="row" style="margin-top:12px"><a class="btn btn-ghost" href="#/read">預覽閱讀頁</a></p>
       </div>
     </div>
@@ -1464,7 +1508,7 @@ function screenPanel(a) {
   const works = a.final.works;
   const cur = works.find((w) => w.id === sc.id);
   return `<section class="panel" style="border-color:rgba(58,160,255,.45)">
-    <div class="panel-head"><h2 class="panel-title">大螢幕投放文本</h2><span class="hint">投影電腦登入後台後開啟投影畫面，用這裡遙控</span></div>
+    <div class="panel-head"><h2 class="panel-title">大螢幕投放文本</h2><span class="hint">投影電腦用投影密碼進入投影模式，你用手機在這裡遙控</span></div>
     <div class="panel-body">
       <div class="scr-pick" role="group" aria-label="選擇要投放的作品">${works.map((w) => `<button data-scr="${w.id}" aria-pressed="${sc.id === w.id}">${q(w.title)}${w.revived ? '<span class="chip chip-gold">復活</span>' : ''}</button>`).join('')}</div>
       ${cur ? `<div class="scr-ctl">
@@ -1476,8 +1520,11 @@ function screenPanel(a) {
         <span class="row"><span class="small muted">字級</span><button class="btn btn-ghost btn-sm" data-scr-size="-1" ${sc.size <= 0 ? 'disabled' : ''} aria-label="縮小字級">A−</button><button class="btn btn-ghost btn-sm" data-scr-size="1" ${sc.size >= 4 ? 'disabled' : ''} aria-label="放大字級">A＋</button></span>
         <button class="btn btn-ghost btn-sm" id="scrOff">停止投放</button>
       </div>` : '<p class="hint" style="margin-top:10px">點一部作品，大螢幕就會顯示全文；可以在這裡翻頁、調字級。</p>'}
-      <p class="row" style="margin-top:14px"><a class="btn btn-ghost btn-sm" href="#/screen">在這台電腦開啟投影畫面</a></p>
-      <p class="hint" style="margin-top:6px">在投影電腦上：登入後台 → 按上面的按鈕 → 按 F 全螢幕。投影電腦也可以用鍵盤 ← → 或簡報筆翻頁。全文不會公開給沒有登入的人。</p>
+      <div class="scr-pw">
+        <p class="label">投影密碼 ${a.screenPwSet ? '<span class="chip chip-ok">已設定</span>' : '<span class="chip chip-dim">未設定</span>'}</p>
+        <form id="scrPwForm" class="row" novalidate><input class="field" id="scrPwNew" type="text" autocomplete="off" minlength="6" maxlength="64" placeholder="${a.screenPwSet ? '輸入新的投影密碼' : '設定投影密碼（至少 6 個字）'}" aria-label="投影密碼" style="max-width:240px" /><button class="btn btn-ghost btn-sm" type="submit">${a.screenPwSet ? '更換' : '設定'}</button>${a.screenPwSet ? '<button class="btn btn-ghost btn-sm" type="button" id="scrPwOff">停用</button>' : ''}</form>
+        <p class="hint" style="margin-top:6px">投影電腦打開 <b>${esc(location.origin)}/#/screen</b>，輸入投影密碼就進入投影模式：只能看作品藝廊和你投放的文本，沒有後台權限。投放作品時投影電腦會自動切過去，停止後回到原本的畫面（例如開票結果）。按 F 全螢幕，也能用 ← → 或簡報筆翻頁。更換或停用密碼後，已登入的投影電腦要重新輸入。</p>
+      </div>
     </div>
   </section>`;
 }
@@ -1631,6 +1678,15 @@ function bindAdmin() {
   main.querySelectorAll('[data-scr-step]').forEach((b) => b.addEventListener('click', () => adminCall('/api/admin/screen', { step: Number(b.dataset.scrStep) })));
   main.querySelectorAll('[data-scr-size]').forEach((b) => b.addEventListener('click', () => adminCall('/api/admin/screen', { size: (A.screen?.size ?? 2) + Number(b.dataset.scrSize) })));
   main.querySelector('#scrOff')?.addEventListener('click', () => adminCall('/api/admin/screen', { id: null }));
+  main.querySelector('#scrPwForm')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const pw = main.querySelector('#scrPwNew').value.trim();
+    if (pw.length < 6) { toast('投影密碼至少要 6 個字', true); return; }
+    adminCall('/api/admin/screen-password', { password: pw }, '投影密碼已設定');
+  });
+  main.querySelector('#scrPwOff')?.addEventListener('click', async () => {
+    if (await confirmDialog({ title: '停用投影模式', body: '停用後，已登入的投影電腦會立刻失去閱讀全文的權限。', ok: '停用', danger: true })) adminCall('/api/admin/screen-password', { password: null }, '已停用投影模式');
+  });
   main.querySelector('#requireApproval').addEventListener('change', (e) => adminCall('/api/admin/settings', { requireApproval: e.target.checked }));
   main.querySelector('#backupNow').addEventListener('click', () => adminCall('/api/admin/backup', {}, '已備份'));
   main.querySelectorAll('[data-restore]').forEach((b) => b.addEventListener('click', async () => {

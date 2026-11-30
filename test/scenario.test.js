@@ -604,3 +604,41 @@ test('大螢幕投放文本：只有主持人能操作，翻頁不會超出範�
   assert.equal(pub.screen.id, null);
   assert.match(pub.log[0].message, /停止投放/);
 });
+
+test('投影模式：獨立密碼，只能看全文與翻頁，沒有後台權限；改密碼後舊登入失效', async () => {
+  await stop(); await start();  // 前面的測試故意輸錯密碼，重新開始計次
+  await A('/api/admin/reset', { scope: 'all' });
+  assert.equal((await call('/api/screen/login', { body: { password: 'whatever' } })).status, 401, '還沒設定投影密碼');
+  assert.equal((await call('/api/admin/screen-password', { body: { password: 'projector1' } })).status, 401, '只有主持人能設定');
+  assert.equal((await A('/api/admin/screen-password', { password: '123' })).status, 400);
+  assert.equal((await A('/api/admin/screen-password', { password: PASSWORD })).status, 400, '不能跟主持人密碼一樣');
+  const set = await A('/api/admin/screen-password', { password: 'projector1' });
+  assert.equal(set.status, 200);
+  assert.equal(set.data.screenPwSet, true);
+  assert.ok(!JSON.stringify((await call('/api/state')).data).includes('screenAuth'), '公開狀態不能有密碼雜湊');
+  assert.equal((await call('/api/screen/login', { body: { password: 'wrong-pass' } })).status, 401);
+  const tok = (await call('/api/screen/login', { body: { password: 'projector1' } })).data.token;
+  assert.ok(tok);
+  const H = { 'x-screen-token': tok };
+  // 可以讀全文（即使還沒到閱讀階段）
+  const tx = await call('/api/texts', { headers: H });
+  assert.equal(tx.status, 200);
+  assert.ok(tx.data.works.some((w) => w.body?.includes('那時的我並不清楚')));
+  // 沒有任何後台權限
+  for (const [p, body] of [['/api/admin/state'], ['/api/admin/phase', { phase: 'revival' }], ['/api/admin/screen', { id: 'f1' }], ['/api/admin/screen-password', { password: 'hijacked1' }]]) {
+    assert.equal((await call(p, { body, headers: { ...H, 'x-admin-token': tok } })).status, 401, p);
+  }
+  // 投放中可以翻頁、回報頁數，但不能換作品
+  assert.equal((await call('/api/screen', { body: { step: 1 }, headers: H })).status, 409, '沒有投放時不能翻頁');
+  await A('/api/admin/screen', { id: 'f1' });
+  await call('/api/screen', { body: { pages: 3, for: 'f1' }, headers: H });
+  await call('/api/screen', { body: { step: 1, id: 'f2' }, headers: H });
+  assert.deepEqual((await call('/api/state')).data.screen, { id: 'f1', page: 1, pages: 3, size: 2 });
+  // 更換密碼：舊的投影登入立刻失效
+  await A('/api/admin/screen-password', { password: 'projector2' });
+  assert.equal((await call('/api/texts', { headers: H })).status, 401);
+  assert.equal((await call('/api/screen', { body: { step: 1 }, headers: H })).status, 401);
+  // 停用
+  await A('/api/admin/screen-password', { password: null });
+  assert.equal((await call('/api/screen/login', { body: { password: 'projector2' } })).status, 401);
+});
