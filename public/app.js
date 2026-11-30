@@ -2,7 +2,9 @@
 const API = window.API_BASE || '';
 const main = document.getElementById('main');
 const LS_VOTER = 'wen.voterToken';
-const SS_ADMIN = 'wen.adminKey';
+const SS_ADMIN = 'wen.adminToken';  // 只存登入憑證，不存密碼
+const LS_DRAFT = 'wen.draft';
+const SS_UPDATED = 'wen.updated';
 
 const store = {
   get(k, s = localStorage) { try { return s.getItem(k); } catch { return null; } },
@@ -12,10 +14,24 @@ const store = {
 let S = null;            // 公開狀態
 let A = null;            // 管理員狀態
 let token = store.get(LS_VOTER);
-let adminKey = store.get(SS_ADMIN, sessionStorage);
+let adminKey = store.get(SS_ADMIN, sessionStorage);  // 主持人登入憑證（有效 12 小時）
+store.set('wen.adminKey', null, sessionStorage);       // 舊版存的是密碼，清掉
 let lastSig = '';
 let pendingRender = false;
 const draft = { revival: null, final: null, finalKey: '' };
+
+// 未送出的選票草稿存在這台裝置：重新整理、切換頁面、網站更新後都不會不見。
+function draftKey() { return S?.me ? `${LS_DRAFT}.${S.me.id}` : null; }
+function saveDraft() {
+  const k = draftKey();
+  if (!k) return;
+  store.set(k, JSON.stringify({ revival: draft.revival ? [...draft.revival] : null, final: draft.final, finalKey: draft.finalKey }));
+}
+function loadDraft() {
+  const k = draftKey();
+  if (!k) return null;
+  try { return JSON.parse(store.get(k) ?? 'null'); } catch { return null; }
+}
 
 // ---------- 工具 ----------
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -26,7 +42,7 @@ const route = () => (location.hash.replace(/^#/, '') || '/').split('?')[0];
 async function api(path, { method = 'GET', body, admin = false } = {}) {
   const headers = { 'content-type': 'application/json' };
   if (token) headers['x-voter-token'] = token;
-  if (admin) headers['x-admin-key'] = adminKey ?? '';
+  if (admin) headers['x-admin-token'] = adminKey ?? '';
   let res;
   try {
     res = await fetch(API + path, { method, headers, body: body ? JSON.stringify(body) : undefined });
@@ -70,36 +86,111 @@ function confirmDialog({ title, body, ok = '確認', danger = false }) {
 }
 
 // ---------- 資料同步 ----------
-async function refresh() {
+let refreshing = null;
+let refreshAgain = false;
+function refresh() {
+  // 同一時間只跑一個請求；期間又有更新就再跑一次，避免舊資料蓋掉新資料
+  if (refreshing) { refreshAgain = true; return refreshing; }
+  refreshing = doRefresh().finally(() => {
+    refreshing = null;
+    if (refreshAgain) { refreshAgain = false; refresh(); }
+  });
+  return refreshing;
+}
+async function doRefresh() {
   try {
-    S = await api('/api/state');
+    const next = await api('/api/state');
+    if (S && next.version < S.version && next.build === S.build) return;
+    S = next;
+    lastSeen = S.version;
+    checkBuild(S.build);
     if (token && !S.me) { token = null; store.set(LS_VOTER, null); } // 已被主持人移除
     if (route() === '/admin' && adminKey) {
-      try { A = await api('/api/admin/state', { admin: true }); } catch (e) { if (e.status === 401) { adminKey = null; A = null; store.set(SS_ADMIN, null, sessionStorage); } }
+      try { A = await api('/api/admin/state', { admin: true }); } catch (e) { if (e.status === 401) { adminKey = null; A = null; store.set(SS_ADMIN, null, sessionStorage); toast('登入已過期，請重新輸入密碼', true); } }
     }
     render();
   } catch (e) {
-    if (!S) main.innerHTML = `<div class="panel panel-body" role="alert"><p class="err">資料載入失敗</p><p class="muted small" style="margin:8px 0 12px">${esc(e.message)}</p><button class="btn btn-ghost" onclick="location.reload()">重新載入</button></div>`;
+    if (!S) main.innerHTML = `<div class="panel panel-body" role="alert"><p class="err">資料載入失敗</p><p class="muted small" style="margin:8px 0 12px">${esc(e.message)}</p><button class="btn btn-ghost" id="reloadBtn">重新載入</button></div>`;
+    document.getElementById('reloadBtn')?.addEventListener('click', () => location.reload());
   }
 }
 
 let refreshTimer = 0;
-function scheduleRefresh() { clearTimeout(refreshTimer); refreshTimer = setTimeout(refresh, 120); }
+let lastSeen = 0;
+function scheduleRefresh() { clearTimeout(refreshTimer); refreshTimer = setTimeout(refresh, 80); }
 
+// ---------- 熱更新：網站部署新版時，已開著的頁面自動換成新版 ----------
+let firstBuild = null;
+let reloadPending = false;
+function checkBuild(build) {
+  if (!build) return;
+  if (!firstBuild) { firstBuild = build; return; }
+  if (build !== firstBuild && !reloadPending) { reloadPending = true; tryReload(); }
+}
+function tryReload() {
+  // 等到沒有在打字、沒有對話框時才重新載入；草稿與登入狀態都會保留
+  const busy = document.querySelector('.modal-bg') || /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName) || revealBusy;
+  if (busy) { setTimeout(tryReload, 2000); return; }
+  saveDraft();
+  store.set(SS_UPDATED, '1', sessionStorage);
+  setTimeout(() => location.reload(), 300 + Math.random() * 2500); // 錯開時間，避免所有人同時重新載入
+}
+
+// ---------- 即時連線（SSE）＋斷線自動重連＋後備輪詢 ----------
 function connect() {
   const conn = document.getElementById('conn');
   const text = document.getElementById('connText');
-  let es;
+  let es = null;
+  let lastBeat = Date.now();
+  let backoff = 1000;
+  let retryTimer = 0;
+  let live = false;
+  const setStatus = (on, msg) => { live = on; conn.classList.toggle('on', on); text.textContent = msg; };
   const open = () => {
+    clearTimeout(retryTimer);
+    es?.close();
     es = new EventSource(API + '/api/stream');
-    es.addEventListener('update', (e) => { if (!S || Number(e.data) !== S.version) scheduleRefresh(); });
-    es.onopen = () => { conn.classList.add('on'); text.textContent = '即時同步中'; };
-    es.onerror = () => { conn.classList.remove('on'); text.textContent = '重新連線中'; };
+    es.addEventListener('update', (e) => {
+      lastBeat = Date.now();
+      let d;
+      try { d = JSON.parse(e.data); } catch { d = { v: Number(e.data) }; }
+      checkBuild(d.build);
+      if (!S || d.v !== lastSeen) scheduleRefresh();
+    });
+    es.addEventListener('ping', () => { lastBeat = Date.now(); });
+    es.onopen = () => {
+      const wasDown = !live && S;
+      lastBeat = Date.now(); backoff = 1000; setStatus(true, '即時同步中');
+      if (wasDown) refresh(); // 斷線期間可能漏掉更新
+    };
+    es.onerror = () => {
+      setStatus(false, navigator.onLine === false ? '離線' : '重新連線中');
+      // 瀏覽器放棄重連（例如伺服器重啟回傳錯誤）時，自己用遞增間隔重連
+      if (es.readyState === EventSource.CLOSED) {
+        retryTimer = setTimeout(open, backoff);
+        backoff = Math.min(backoff * 2, 30000);
+      }
+    };
   };
   open();
-  // 後備：每 20 秒確認一次，避免 SSE 被代理切斷時漏掉更新
-  setInterval(() => { if (!document.hidden) refresh(); }, 20000);
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
+  // 看門狗：45 秒沒收到心跳就當作連線卡住，重新連線
+  setInterval(() => {
+    if (document.hidden) return;
+    if (Date.now() - lastBeat > 45000) { setStatus(false, '重新連線中'); open(); }
+  }, 10000);
+  // 後備輪詢：即時連線正常時 30 秒一次，斷線時 5 秒一次
+  let lastPoll = Date.now();
+  setInterval(() => {
+    if (document.hidden) return;
+    if (Date.now() - lastPoll >= (live ? 30000 : 5000)) { lastPoll = Date.now(); refresh(); }
+  }, 1000);
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) return;
+    refresh();
+    if (!es || es.readyState === EventSource.CLOSED || Date.now() - lastBeat > 45000) open();
+  });
+  window.addEventListener('online', () => { refresh(); open(); });
+  window.addEventListener('offline', () => setStatus(false, '離線'));
 }
 
 // ---------- 版面 ----------
@@ -308,7 +399,7 @@ function voteJoin() {
 // 敗部復活選票
 function revivalBallot() {
   const saved = S.me.revival;
-  if (!draft.revival) draft.revival = new Set(saved ?? []);
+  if (!draft.revival) { const d = loadDraft(); draft.revival = new Set(d?.revival ?? saved ?? []); }
   const changed = !saved || saved.length !== draft.revival.size || saved.some((id) => !draft.revival.has(id));
   return `<section class="panel">
     <div class="panel-head"><h2 class="panel-title gold">敗部復活選票</h2><span class="hint">可複選，也可以都不選。需 ${S.revival.need} 票以上復活（以目前與會 ${S.revival.attendees} 人計）</span></div>
@@ -330,7 +421,11 @@ function finalBallot() {
   const works = S.final.works;
   const n = works.length;
   const key = works.map((w) => w.id).join();
-  if (!draft.final || draft.finalKey !== key) { draft.final = { ...(S.me.final ?? {}) }; draft.finalKey = key; }
+  if (!draft.final || draft.finalKey !== key) {
+    const d = loadDraft();
+    draft.final = d?.finalKey === key && d.final ? { ...d.final } : { ...(S.me.final ?? {}) };
+    draft.finalKey = key;
+  }
   const used = new Map(Object.entries(draft.final).map(([id, s]) => [s, id]));
   const done = Object.keys(draft.final).length;
   const saved = S.me.final;
@@ -371,6 +466,7 @@ function bindVote() {
   main.querySelectorAll('[data-rv]').forEach((b) => b.addEventListener('click', () => {
     const id = b.dataset.rv;
     draft.revival.has(id) ? draft.revival.delete(id) : draft.revival.add(id);
+    saveDraft();
     rerenderVote(`[data-rv="${id}"]`);
   }));
   main.querySelector('#submitRevival')?.addEventListener('click', async (e) => {
@@ -389,9 +485,10 @@ function bindVote() {
       if (other) { if (d[w]) d[other] = d[w]; else delete d[other]; }
       d[w] = s;
     }
+    saveDraft();
     rerenderVote(`[data-w="${w}"][data-s="${s}"]`);
   }));
-  main.querySelector('#clearFinal')?.addEventListener('click', () => { draft.final = {}; rerenderVote(); });
+  main.querySelector('#clearFinal')?.addEventListener('click', () => { draft.final = {}; saveDraft(); rerenderVote(); });
   main.querySelector('#submitFinal')?.addEventListener('click', async (e) => {
     e.target.disabled = true;
     try {
@@ -483,11 +580,15 @@ function pageResults() {
   main.innerHTML = `<div class="stack">
     <section class="hero" style="grid-template-columns:1fr">
       <div><p class="eyebrow"><span class="dot pulse"></span>${esc(S.phaseLabel)}</p>
-      <h1>開票結果</h1>
+      <div class="row" style="justify-content:space-between;align-items:center"><h1>開票結果</h1>${document.fullscreenEnabled ? `<button class="btn btn-ghost btn-sm" id="fsBtn">${document.fullscreenElement ? '離開全螢幕' : '投影全螢幕'}</button>` : ''}</div>
       <p class="lead">敗部復活由主持人逐部揭曉；複審由主持人逐張開票，加總所有評審的點數依總分排序。</p></div>
     </section>
     ${revivalFirst ? revivalResultHtml() + finalHtml : finalHtml + revivalResultHtml()}
   </div>`;
+
+  main.querySelector('#fsBtn')?.addEventListener('click', () => {
+    if (document.fullscreenElement) document.exitFullscreen(); else document.documentElement.requestFullscreen().catch(() => {});
+  });
 
   // 敗部復活：最新揭曉的那一部長條從 0 長出來
   requestAnimationFrame(() => requestAnimationFrame(() => {
@@ -584,6 +685,7 @@ function pageAdmin() {
     <section class="grid g-2">
       <div class="panel">
         <div class="panel-head"><h2 class="panel-title">評審名單</h2><span class="hint">${a.voters.length} 人</span></div>
+        ${pendingVoters(a)}
         <ul class="works">${a.voters.map((v) => `<li><span class="t">${esc(v.name)}</span><span class="chip ${v.revivalVoted ? 'chip-gold' : 'chip-dim'}">復活${v.revivalVoted ? '✓' : '–'}</span><span class="chip ${v.finalVoted ? 'chip-blue' : 'chip-dim'}">複審${v.finalVoted ? '✓' : '–'}</span><button class="btn btn-ghost btn-sm" data-del="${v.id}" data-name="${esc(v.name)}">移除</button></li>`).join('') || '<li class="hint">尚無評審</li>'}</ul>
       </div>
       <div class="panel">
@@ -604,7 +706,7 @@ function pageAdmin() {
       <div class="panel">
         <div class="panel-head"><h2 class="panel-title red">資料</h2></div>
         <div class="panel-body row">
-          <a class="btn btn-ghost" href="${API}/api/admin/export.csv?key=${encodeURIComponent(adminKey)}">匯出 CSV</a>
+          <button class="btn btn-ghost" id="exportCsv">匯出 CSV</button>
           <button class="btn btn-ghost" data-reset="final" ${finalLocked ? '' : 'disabled'}>清除複審選票</button>
           <button class="btn btn-ghost" data-reset="revival">清除所有選票</button>
           <button class="btn btn-danger" data-reset="all">全部重設</button>
@@ -617,6 +719,16 @@ function pageAdmin() {
     </section>
   </div>`;
   bindAdmin();
+}
+
+// 投票進行中時，列出還沒投的人，方便主持人提醒
+function pendingVoters(a) {
+  const key = a.phase === 'revival' ? 'revivalVoted' : a.phase === 'final' ? 'finalVoted' : null;
+  if (!key || !a.voters.length) return '';
+  const left = a.voters.filter((v) => !v[key]);
+  return `<div class="panel-body" style="padding-bottom:0">${left.length
+    ? `<p class="small"><b style="color:#FF8A96">還沒投票（${left.length}）：</b>${left.map((v) => esc(v.name)).join('、')}</p>`
+    : '<p class="small"><span class="chip chip-ok">全員已投票</span> 可以截止並公布結果。</p>'}</div>`;
 }
 
 function revealPanel(a) {
@@ -638,11 +750,12 @@ function revealPanel(a) {
   } else return '';
   const done = k >= total;
   return `<section class="panel" style="border-color:rgba(255,59,78,.5)">
-    <div class="panel-head"><h2 class="panel-title red">${title}</h2><span class="hint">已揭曉 <b class="num" style="font-size:18px;color:var(--text)">${k}</b> / ${total}・按 <kbd>→</kbd> 或空白鍵也可以揭曉下一個</span></div>
+    <div class="panel-head"><h2 class="panel-title red">${title}</h2><span class="hint">已揭曉 <b class="num" style="font-size:18px;color:var(--text)">${k}</b> / ${total}・<kbd>→</kbd> 或空白鍵揭曉下一個，<kbd>←</kbd> 收回</span></div>
     <div class="panel-body reveal">
       <div><div class="progress"><div class="track"><i style="width:${total ? (k / total) * 100 : 0}%"></i></div></div><p class="next" style="margin-top:8px">${nextText}</p></div>
       <div class="row">
         <button class="btn btn-ghost btn-sm" data-reveal="reset" data-stage="${stage}" ${k ? '' : 'disabled'}>重來</button>
+        <button class="btn btn-ghost btn-sm" data-reveal="prev" data-stage="${stage}" ${k ? '' : 'disabled'} title="按錯時收回上一個（快捷鍵 ←）">收回上一個</button>
         <button class="btn btn-ghost btn-sm" data-reveal="all" data-stage="${stage}" ${done ? 'disabled' : ''}>全部揭曉</button>
         <button class="btn btn-danger big" data-reveal="next" data-stage="${stage}" id="revealNext" ${done ? 'disabled' : ''}>${nextLabel}</button>
       </div>
@@ -659,12 +772,13 @@ function adminLogin() {
   const f = document.getElementById('loginForm');
   f.addEventListener('submit', async (e) => {
     e.preventDefault();
-    adminKey = f.pw.value;
+    const password = f.pw.value;
     try {
-      A = await api('/api/admin/login', { method: 'POST', admin: true });
+      const r = await api('/api/admin/login', { method: 'POST', body: { password } });
+      adminKey = r.token; A = r.state;
       store.set(SS_ADMIN, adminKey, sessionStorage);
       f.pw.blur(); lastSig = ''; render(true);
-    } catch { adminKey = null; const pw = f.pw; pw.value = ''; pw.classList.remove('bad'); void pw.offsetWidth; pw.classList.add('bad'); pw.focus(); }
+    } catch (err) { adminKey = null; if (err.status === 429) toast(err.message, true); const pw = f.pw; pw.value = ''; pw.classList.remove('bad'); void pw.offsetWidth; pw.classList.add('bad'); pw.focus(); }
   });
 }
 
@@ -686,6 +800,18 @@ function bindAdmin() {
     await adminCall('/api/admin/reveal', { stage, action });
     if (action === 'next') main.querySelector('#revealNext')?.focus();
   }));
+  main.querySelector('#exportCsv').addEventListener('click', async (e) => {
+    // 用登入憑證下載，不把密碼或憑證放進網址
+    e.target.disabled = true;
+    try {
+      const res = await fetch(API + '/api/admin/export.csv', { headers: { 'x-admin-token': adminKey ?? '' } });
+      if (!res.ok) throw new Error(res.status === 401 ? '登入已過期，請重新登入' : `匯出失敗（${res.status}）`);
+      const url = URL.createObjectURL(await res.blob());
+      const a = Object.assign(document.createElement('a'), { href: url, download: `literary-award-votes-${new Date().toISOString().slice(0, 10)}.csv` });
+      document.body.append(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+    } catch (err) { toast(err.message, true); } finally { e.target.disabled = false; }
+  });
   main.querySelector('#logout').addEventListener('click', () => { adminKey = null; A = null; store.set(SS_ADMIN, null, sessionStorage); lastSig = ''; render(true); });
   main.querySelectorAll('[data-phase]').forEach((b) => b.addEventListener('click', async () => {
     const p = b.dataset.phase;
@@ -732,23 +858,25 @@ function bindAdmin() {
 // 主持人後台快捷鍵：→ 或空白鍵揭曉下一個
 let revealBusy = false;
 document.addEventListener('keydown', async (e) => {
-  if (route() !== '/admin' || (e.key !== 'ArrowRight' && e.key !== ' ')) return;
+  if (route() !== '/admin' || !['ArrowRight', 'ArrowLeft', ' '].includes(e.key)) return;
   if (document.querySelector('.modal-bg') || /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName)) return;
   if (e.key === ' ' && document.activeElement?.tagName === 'BUTTON') return; // 交給按鈕本身處理
-  const btn = document.getElementById('revealNext');
+  const btn = e.key === 'ArrowLeft' ? main.querySelector('[data-reveal="prev"]') : document.getElementById('revealNext');
   if (!btn || btn.disabled || revealBusy) return;
   e.preventDefault();
   revealBusy = true;
-  try { await adminCall('/api/admin/reveal', { stage: btn.dataset.stage, action: 'next' }); } finally { revealBusy = false; }
+  try { await adminCall('/api/admin/reveal', { stage: btn.dataset.stage, action: e.key === 'ArrowLeft' ? 'prev' : 'next' }); } finally { revealBusy = false; }
 });
 
 // ---------- 啟動 ----------
 window.addEventListener('hashchange', () => {
   lastSig = '';
-  if (route() !== '/vote') { draft.revival = null; draft.final = null; }
   if (route() === '/admin' && adminKey && !A) refresh(); else render(true);
   window.scrollTo(0, 0);
 });
 main.innerHTML = '<div class="panel panel-body" role="status"><p class="muted">載入中…（免費主機閒置後第一次開啟約需 30 秒）</p></div>';
-refresh();
+refresh().then(() => {
+  if (store.get(SS_UPDATED, sessionStorage)) { store.set(SS_UPDATED, null, sessionStorage); toast('網站已更新到最新版本'); }
+});
 connect();
+document.addEventListener('fullscreenchange', () => { document.body.classList.toggle('fs', Boolean(document.fullscreenElement)); if (route() === '/results') { lastSig = ''; render(true); } });

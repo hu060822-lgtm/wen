@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { createStore } from './store.js';
 import { FINALISTS, REVIVAL } from './works.js';
 import { PHASES, PHASE_LABEL, revivalTally, finalWorks, validateScores, finalTally } from './logic.js';
+import { createAdminAuth, createRateLimiter, cleanText, csvCell, shuffledOrder, clientIp } from './security.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PUBLIC = path.join(ROOT, 'public');
@@ -15,7 +16,36 @@ let ADMIN_PASSWORD = process.env.ADMIN_PASSWORD ?? '';
 if (!ADMIN_PASSWORD) {
   ADMIN_PASSWORD = crypto.randomBytes(6).toString('base64url');
   console.log(`[admin] 未設定 ADMIN_PASSWORD，本次啟動的管理密碼：${ADMIN_PASSWORD}`);
+} else if (ADMIN_PASSWORD.length < 10) {
+  console.warn('[admin] ADMIN_PASSWORD 太短，建議至少 10 個字元');
 }
+const auth = createAdminAuth(ADMIN_PASSWORD);
+// 在 Render 等反向代理後面時，從 X-Forwarded-For 取來源 IP（只用於流量限制）
+const TRUST_PROXY = Boolean(process.env.RENDER || process.env.TRUST_PROXY);
+const IS_PROD = Boolean(process.env.RENDER || process.env.NODE_ENV === 'production');
+
+// 流量限制：現場評審常共用同一個 Wi-Fi 對外 IP，所以一般操作的限制很寬鬆；密碼錯誤則嚴格限制。
+const limits = {
+  login: createRateLimiter({ limit: 10, windowMs: 10 * 60 * 1000 }),
+  join: createRateLimiter({ limit: 60, windowMs: 60 * 1000 }),
+  vote: createRateLimiter({ limit: 300, windowMs: 60 * 1000 }),
+};
+function rateLimit(name, req) {
+  const wait = limits[name].hit(clientIp(req, TRUST_PROXY));
+  if (wait) fail(429, `嘗試太多次了，請 ${wait} 秒後再試`);
+}
+const MAX_VOTERS = 300;
+const MAX_STREAMS = 1000;
+
+// 前端版本：部署新版時改變，已開著的頁面會自動重新載入（熱更新）
+async function buildId() {
+  const h = crypto.createHash('sha256');
+  for (const f of (await fs.readdir(PUBLIC)).sort()) {
+    try { h.update(f).update(await fs.readFile(path.join(PUBLIC, f))); } catch { /* 子資料夾 */ }
+  }
+  return h.digest('hex').slice(0, 12);
+}
+const BUILD = await buildId();
 
 const store = await createStore({
   databaseUrl: process.env.DATABASE_URL,
@@ -40,11 +70,13 @@ function freshState() {
     final: { ballots: {} },
     reveal: { revival: 0, final: 0 },
     log: [],
+    secret: crypto.randomBytes(16).toString('hex'),
   };
 }
 
 let state = (await store.load()) ?? freshState();
 state.reveal ??= { revival: 0, final: 0 };
+state.secret ??= crypto.randomBytes(16).toString('hex');
 console.log(`[store] ${store.kind}`);
 
 // ---- 寫入：一次一筆，依序存檔 ----
@@ -58,9 +90,12 @@ function commit(message) {
   }
   const snapshot = structuredClone(state);
   saving = saving.then(() => store.save(snapshot)).catch((e) => console.error('[store] save failed', e));
-  for (const res of listeners) res.write(`event: update\ndata: ${state.version}\n\n`);
+  broadcast();
   return saving;
 }
+
+function streamMessage() { return `event: update\ndata: ${JSON.stringify({ v: state.version, build: BUILD })}\n\n`; }
+function broadcast() { const m = streamMessage(); for (const res of listeners) res.write(m); }
 
 // ---- 對外狀態 ----
 function phaseAtLeast(p) { return PHASES.indexOf(state.phase) >= PHASES.indexOf(p); }
@@ -73,7 +108,7 @@ function publicState(voterId, isAdmin = false) {
   const voters = Object.entries(state.voters)
     .sort((a, b) => a[1].joinedAt.localeCompare(b[1].joinedAt))
     .map(([id, v]) => ({
-      id, name: v.name,
+      ...(isAdmin ? { id } : {}), name: v.name,
       revivalVoted: Boolean(state.revival.ballots[id]),
       finalVoted: Boolean(state.final.ballots[id]),
     }));
@@ -89,7 +124,7 @@ function publicState(voterId, isAdmin = false) {
     fw = fw.filter((w) => !hidden.has(w.id));
   }
   const showFinal = isAdmin || state.phase === 'final_result' || (state.phase === 'final' && state.settings.liveFinal);
-  const sorted = Object.entries(state.final.ballots).sort((a, b) => a[1].at.localeCompare(b[1].at));
+  const sorted = finalOrder();
   const finalTotal = sorted.length;
   // 複審逐張開票：開票階段只給主持人已開出的選票
   const finalShown = state.phase === 'final_result' && !isAdmin ? Math.min(state.reveal.final, finalTotal) : finalTotal;
@@ -104,6 +139,7 @@ function publicState(voterId, isAdmin = false) {
     : null;
   return {
     version: state.version,
+    build: BUILD,
     serverTime: now(),
     title: state.title,
     phase: state.phase,
@@ -131,6 +167,11 @@ function publicState(voterId, isAdmin = false) {
     reveal: isAdmin ? state.reveal : undefined,
     me,
   };
+}
+
+// 開票順序：以伺服器端亂數打散，開票明細的「評審 A、B、C」不會對應到投票先後。
+function finalOrder() {
+  return shuffledOrder(Object.keys(state.final.ballots), state.secret).map((id) => [id, state.final.ballots[id]]);
 }
 
 // ---- HTTP 小工具 ----
@@ -167,13 +208,10 @@ function voterFrom(req) {
 }
 
 function requireAdmin(req) {
-  const key = req.headers['x-admin-key'];
-  const a = Buffer.from(sha(String(key ?? '')));
-  const b = Buffer.from(sha(ADMIN_PASSWORD));
-  if (!crypto.timingSafeEqual(a, b)) fail(401, '管理密碼錯誤');
+  if (!auth.verify(req.headers['x-admin-token'])) fail(401, '請重新登入主持人後台');
 }
 
-const cleanTitle = (s) => String(s ?? '').replace(/[​\s]+/g, ' ').trim().slice(0, 80);
+const cleanTitle = (s) => cleanText(s, 80);
 
 const JOIN_CLOSED = {
   revival: '敗部復活投票已經開始，現在不能加入。敗部復活結果公布後、複審投票開始前可以加入。',
@@ -186,11 +224,13 @@ const routes = {
   'GET /api/state': (req) => publicState(voterFrom(req)),
 
   'POST /api/join': async (req) => {
+    rateLimit('join', req);
     const { name } = await readJson(req);
     // 投票開放後就不能再加入；在兩輪投票之間（例如敗部復活結果公布時）可以中途加入，只參與複審。
     if (JOIN_CLOSED[state.phase]) fail(409, JOIN_CLOSED[state.phase]);
-    const n = String(name ?? '').trim().slice(0, 20);
+    const n = cleanText(name, 20);
     if (!n) fail(400, '請輸入名字');
+    if (Object.keys(state.voters).length >= MAX_VOTERS) fail(409, `評審人數已達上限 ${MAX_VOTERS} 人`);
     if (Object.values(state.voters).some((v) => v.name.toLowerCase() === n.toLowerCase())) {
       fail(409, '這個名字已經有人使用。如果是你本人換了裝置，請主持人在後台移除舊名字後重新加入。');
     }
@@ -202,11 +242,12 @@ const routes = {
   },
 
   'POST /api/revival': async (req) => {
+    rateLimit('vote', req);
     const id = voterFrom(req) ?? fail(401, '請先輸入名字加入投票');
     if (state.phase !== 'revival') fail(409, '敗部復活投票目前沒有開放');
     const { ids } = await readJson(req);
     const valid = new Set(state.works.revival.map((w) => w.id));
-    if (!Array.isArray(ids) || ids.some((x) => !valid.has(x))) fail(400, '選票內容錯誤');
+    if (!Array.isArray(ids) || ids.length > valid.size * 2 || ids.some((x) => !valid.has(x))) fail(400, '選票內容錯誤');
     const again = Boolean(state.revival.ballots[id]);
     state.revival.ballots[id] = { ids: [...new Set(ids)], at: now() };
     await commit(`${state.voters[id].name} ${again ? '修改了' : '投出'}敗部復活選票`);
@@ -214,6 +255,7 @@ const routes = {
   },
 
   'POST /api/final': async (req) => {
+    rateLimit('vote', req);
     const id = voterFrom(req) ?? fail(401, '請先輸入名字加入投票');
     if (state.phase !== 'final') fail(409, '複審投票目前沒有開放');
     const { scores } = await readJson(req);
@@ -226,7 +268,20 @@ const routes = {
   },
 
   // ---- 管理 ----
-  'POST /api/admin/login': (req) => { requireAdmin(req); return publicState(null, true); },
+  'POST /api/admin/login': async (req) => {
+    const ip = clientIp(req, TRUST_PROXY);
+    // 被擋住期間連正確密碼也不檢查，避免暴力猜測
+    const locked = limits.login.blocked(ip);
+    if (locked) fail(429, `密碼錯誤太多次，請 ${locked} 秒後再試`);
+    const { password } = await readJson(req);
+    if (!auth.checkPassword(password)) {
+      const wait = limits.login.hit(ip);
+      if (wait) fail(429, `密碼錯誤太多次，請 ${wait} 秒後再試`);
+      fail(401, '管理密碼錯誤');
+    }
+    limits.login.clear(ip);
+    return { token: auth.issue(), state: publicState(null, true) };
+  },
   'GET /api/admin/state': (req) => { requireAdmin(req); return publicState(null, true); },
 
   'POST /api/admin/phase': async (req) => {
@@ -256,11 +311,13 @@ const routes = {
       const rows = revivalTally(state).rows;
       const before = state.reveal.revival;
       if (action === 'next') state.reveal.revival = Math.min(before + 1, rows.length);
+      else if (action === 'prev') state.reveal.revival = Math.max(before - 1, 0);
       else if (action === 'all') state.reveal.revival = rows.length;
       else if (action === 'reset') state.reveal.revival = 0;
       else fail(400, '未知的動作');
       const r = rows[state.reveal.revival - 1];
       const msg = action === 'reset' ? '主持人重新開始揭曉敗部復活結果'
+        : action === 'prev' ? (before ? '主持人收回上一部揭曉' : null)
         : action === 'all' ? '敗部復活結果全部揭曉'
           : r && state.reveal.revival !== before ? `敗部復活揭曉〈${r.title}〉：${r.votes} 票，${r.revived ? '復活' : '淘汰'}` : null;
       await commit(msg);
@@ -269,10 +326,12 @@ const routes = {
       const total = Object.keys(state.final.ballots).length;
       const before = state.reveal.final;
       if (action === 'next') state.reveal.final = Math.min(before + 1, total);
+      else if (action === 'prev') state.reveal.final = Math.max(before - 1, 0);
       else if (action === 'all') state.reveal.final = total;
       else if (action === 'reset') state.reveal.final = 0;
       else fail(400, '未知的動作');
       const msg = action === 'reset' ? '主持人重新開始複審開票'
+        : action === 'prev' ? (before ? '主持人收回上一張選票' : null)
         : action === 'all' ? `複審 ${total} 張選票全部開出`
           : state.reveal.final !== before ? `複審開出第 ${state.reveal.final} 張選票` : null;
       await commit(msg);
@@ -321,7 +380,8 @@ const routes = {
   'POST /api/admin/voter/delete': async (req) => {
     requireAdmin(req);
     const { id } = await readJson(req);
-    const v = state.voters[id] ?? fail(404, '找不到這位評審');
+    if (typeof id !== 'string' || !Object.hasOwn(state.voters, id)) fail(404, '找不到這位評審');
+    const v = state.voters[id];
     delete state.voters[id];
     delete state.revival.ballots[id];
     delete state.final.ballots[id];
@@ -349,12 +409,10 @@ const routes = {
     return publicState(null, true);
   },
 
-  'GET /api/admin/export.csv': (req, url) => {
-    // 下載連結無法帶 header，改用 query string 的 key
-    req.headers['x-admin-key'] = url.searchParams.get('key');
+  'GET /api/admin/export.csv': (req) => {
     requireAdmin(req);
     const fw = finalWorks(state);
-    const q = (s) => `"${String(s).replace(/"/g, '""')}"`;
+    const q = csvCell;
     const lines = [];
     lines.push(['敗部復活', '評審', ...state.works.revival.map((w) => w.title)].map(q).join(','));
     for (const [id, b] of Object.entries(state.revival.ballots)) {
@@ -367,6 +425,7 @@ const routes = {
     }
     const t = finalTally(state);
     lines.push([q(''), q('總分'), ...fw.map((w) => t.rows.find((r) => r.id === w.id)?.total ?? 0)].join(','));
+    lines.push([q(''), q('名次'), ...fw.map((w) => t.rows.find((r) => r.id === w.id)?.rank ?? '')].join(','));
     return { __raw: '﻿' + lines.join('\r\n'), type: 'text/csv; charset=utf-8', filename: 'literary-award-votes.csv' };
   },
 };
@@ -388,6 +447,29 @@ async function serveStatic(res, pathname) {
   }
 }
 
+// ---- 安全標頭 ----
+const CSP = [
+  "default-src 'self'",
+  "script-src 'self'",
+  "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+  "font-src 'self' https://fonts.gstatic.com",
+  "img-src 'self' data:",
+  "connect-src 'self'",
+  "frame-ancestors 'none'",
+  "base-uri 'none'",
+  "form-action 'self'",
+  "object-src 'none'",
+].join('; ');
+function setSecurityHeaders(res) {
+  res.setHeader('x-content-type-options', 'nosniff');
+  res.setHeader('referrer-policy', 'no-referrer');
+  res.setHeader('x-frame-options', 'DENY');
+  res.setHeader('permissions-policy', 'camera=(), microphone=(), geolocation=(), payment=()');
+  res.setHeader('cross-origin-opener-policy', 'same-origin');
+  res.setHeader('content-security-policy', CSP);
+  if (IS_PROD) res.setHeader('strict-transport-security', 'max-age=31536000');
+}
+
 // 可選：前端放在 GitHub Pages 時，用 ALLOWED_ORIGINS 允許跨網域呼叫 API
 const ALLOWED = (process.env.ALLOWED_ORIGINS ?? '').split(',').map((s) => s.trim()).filter(Boolean);
 
@@ -396,17 +478,19 @@ const server = http.createServer(async (req, res) => {
   const origin = req.headers.origin;
   if (origin && ALLOWED.includes(origin)) {
     res.setHeader('access-control-allow-origin', origin);
-    res.setHeader('access-control-allow-headers', 'content-type, x-voter-token, x-admin-key');
+    res.setHeader('access-control-allow-headers', 'content-type, x-voter-token, x-admin-token');
     res.setHeader('vary', 'origin');
   }
-  res.setHeader('x-content-type-options', 'nosniff');
+  setSecurityHeaders(res);
   if (req.method === 'OPTIONS') return send(res, 204, '');
 
   if (url.pathname === '/api/stream') {
-    res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' });
-    res.write(`event: update\ndata: ${state.version}\n\n`);
+    if (listeners.size >= MAX_STREAMS) return send(res, 503, { error: '連線人數太多，請稍後再試' }, { 'retry-after': '10' });
+    res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive', 'x-accel-buffering': 'no' });
+    res.write(`retry: 3000\n${streamMessage()}`);
     listeners.add(res);
-    const ping = setInterval(() => res.write(': ping\n\n'), 25000);
+    // 心跳：讓代理伺服器不要切斷連線，也讓前端知道連線還活著
+    const ping = setInterval(() => res.write('event: ping\ndata: {}\n\n'), 15000);
     req.on('close', () => { clearInterval(ping); listeners.delete(res); });
     return;
   }
