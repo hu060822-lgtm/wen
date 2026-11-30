@@ -62,7 +62,7 @@ function freshState() {
     version: 1,
     title: '第七屆模擬文學獎・複審',
     phase: 'waiting',
-    settings: { threshold: 'gte', attendees: null, publicNames: false, liveFinal: false, requireApproval: true },
+    settings: { threshold: 'gte', attendees: null, publicNames: true, showVoted: true, liveFinal: false, requireApproval: true },
     works: {
       finalist: FINALISTS.map((title, i) => ({ id: `f${i + 1}`, title })),
       revival: REVIVAL.map((title, i) => ({ id: `r${i + 1}`, title })),
@@ -82,6 +82,8 @@ state.reveal ??= { revival: 0, final: 0 };
 state.secret ??= crypto.randomBytes(16).toString('hex');
 state.pending ??= {};
 state.settings.requireApproval ??= true;
+// 評審改為預設實名：開票明細顯示名字、公開誰已投票（只套用一次，之後依主持人設定）
+if (!state.settings.namedDefault) { state.settings.publicNames = true; state.settings.showVoted ??= true; state.settings.namedDefault = true; }
 console.log(`[store] ${store.kind}`);
 
 // ---- 寫入：一次一筆，依序存檔 ----
@@ -126,8 +128,9 @@ function publicState(voterId, isAdmin = false, pendingId = null) {
     .sort((a, b) => a[1].joinedAt.localeCompare(b[1].joinedAt))
     .map(([id, v]) => ({
       ...(isAdmin ? { id } : {}), name: v.name,
-      revivalVoted: Boolean(state.revival.ballots[id]),
-      finalVoted: Boolean(state.final.ballots[id]),
+      // 「公開誰已投票」關閉時，只有主持人看得到每個人的投票狀態
+      revivalVoted: isAdmin || state.settings.showVoted ? Boolean(state.revival.ballots[id]) : null,
+      finalVoted: isAdmin || state.settings.showVoted ? Boolean(state.final.ballots[id]) : null,
     }));
   const rt = revivalTally(state);
   const showRevival = isAdmin || phaseAtLeast('revival_result');
@@ -306,7 +309,7 @@ const routes = {
     if (!Array.isArray(ids) || ids.length > valid.size * 2 || ids.some((x) => !valid.has(x))) fail(400, '選票內容錯誤');
     const again = Boolean(state.revival.ballots[id]);
     state.revival.ballots[id] = { ids: [...new Set(ids)], at: now() };
-    await commit(`${state.voters[id].name} ${again ? '修改了' : '投出'}敗部復活選票`);
+    await commit(`${state.settings.showVoted ? state.voters[id].name : '一位評審'} ${again ? '修改了' : '投出'}敗部復活選票`);
     return publicState(id);
   },
 
@@ -319,7 +322,7 @@ const routes = {
     if (err) fail(400, err);
     const again = Boolean(state.final.ballots[id]);
     state.final.ballots[id] = { scores, at: again ? state.final.ballots[id].at : now() };
-    await commit(`${state.voters[id].name} ${again ? '修改了' : '投出'}複審選票`);
+    await commit(`${state.settings.showVoted ? state.voters[id].name : '一位評審'} ${again ? '修改了' : '投出'}複審選票`);
     return publicState(id);
   },
 
@@ -407,6 +410,7 @@ const routes = {
       state.settings.attendees = a === null || a === '' ? null : Math.max(1, Math.min(999, Math.floor(Number(a)) || 1));
     }
     if ('publicNames' in body) state.settings.publicNames = Boolean(body.publicNames);
+    if ('showVoted' in body) state.settings.showVoted = Boolean(body.showVoted);
     if ('liveFinal' in body) state.settings.liveFinal = Boolean(body.liveFinal);
     if ('requireApproval' in body) state.settings.requireApproval = Boolean(body.requireApproval);
     if ('title' in body) state.title = cleanTitle(body.title) || state.title;
