@@ -582,3 +582,25 @@ test('「全部核准」不會順便核准冒名的換裝置申請', async () =>
   assert.equal((await call('/api/state', { voter: fake })).data.me.pending, true);
   assert.equal((await A('/api/admin/approve', { all: true })).status, 409);
 });
+
+test('大螢幕投放文本：只有主持人能操作，翻頁不會超出範圍，公開狀態不含全文', async () => {
+  await A('/api/admin/reset', { scope: 'all' });
+  assert.equal((await call('/api/admin/screen', { body: { id: 'f1' } })).status, 401);
+  assert.equal((await A('/api/admin/screen', { id: 'r1' })).status, 400, '還沒復活的作品不能投放');
+  assert.equal((await A('/api/admin/screen', { id: 'f1' })).status, 200);
+  await A('/api/admin/screen', { pages: 3, for: 'f2' });  // 舊畫面的回報不算
+  assert.equal((await call('/api/state')).data.screen.pages, 1);
+  await A('/api/admin/screen', { pages: 3, for: 'f1' });
+  for (let i = 0; i < 5; i++) await A('/api/admin/screen', { step: 1 });
+  let pub = (await call('/api/state')).data;
+  assert.deepEqual(pub.screen, { id: 'f1', page: 2, pages: 3, size: 2 });
+  assert.ok(!JSON.stringify(pub).includes('那時的我並不清楚'), '公開狀態不能有全文');
+  await A('/api/admin/screen', { pages: 2, for: 'f1' });  // 字變大頁數變少：頁碼跟著收回
+  assert.equal((await call('/api/state')).data.screen.page, 1);
+  assert.equal((await A('/api/admin/screen', { step: 5 })).status, 400);
+  assert.equal((await A('/api/admin/screen', { size: 9 })).status, 400);
+  await A('/api/admin/screen', { id: null });
+  pub = (await call('/api/state')).data;
+  assert.equal(pub.screen.id, null);
+  assert.match(pub.log[0].message, /停止投放/);
+});

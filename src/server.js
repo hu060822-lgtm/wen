@@ -98,6 +98,8 @@ function freshState() {
     revival: { ballots: {} },
     final: { ballots: {}, runoffs: [] },   // runoffs：同分作品的驟死賽
     reveal: { revival: 0, final: 0 },
+    // 大螢幕投放文本：主持人選一部作品，投影電腦（已登入主持人）大字顯示，主持人用手機翻頁
+    screen: { id: null, page: 0, pages: 1, size: 2 },
     log: [],
     secret: crypto.randomBytes(16).toString('hex'),
   };
@@ -114,6 +116,7 @@ function normalize(s) {
   s.final = { ...base.final, ...s.final };
   s.final.runoffs ??= [];
   s.reveal = { ...base.reveal, ...s.reveal };
+  s.screen = { ...base.screen, ...s.screen };
   s.log ??= [];
   s.secret ??= base.secret;
   s.version ??= 1;
@@ -252,6 +255,8 @@ function publicState(voterId, isAdmin = false, pendingId = null) {
     log: state.log.slice(0, 20),
     reveal: isAdmin ? state.reveal : undefined,
     revivalLocked: revivalLocked(),
+    // 只有作品編號與頁碼；全文仍然只從 /api/texts 給主持人與評審
+    screen: { ...state.screen, id: finalWorks(state).some((w) => w.id === state.screen.id) ? state.screen.id : null },
     pending: isAdmin ? Object.entries(state.pending).sort((a, b) => a[1].at.localeCompare(b[1].at))
       .map(([id, p]) => ({ id, name: p.name, at: p.at, rebind: Boolean(p.target) })) : undefined,
     backups: isAdmin ? backupList : undefined,
@@ -646,6 +651,28 @@ const routes = {
       state.final.runoffs = state.final.runoffs.filter((r) => r !== last);
       await commit(`主持人收回了驟死賽第 ${last.round} 輪的結果`);
     } else fail(400, '未知的動作');
+    return publicState(null, true);
+  },
+
+  // 大螢幕投放文本：選作品、翻頁、調字級、關閉；投影畫面排版後回報總頁數
+  'POST /api/admin/screen': async (req) => {
+    requireAdmin(req);
+    const body = await readJson(req);
+    const sc = state.screen;
+    const before = sc.id;
+    const int = (v, lo, hi) => (Number.isInteger(v) && v >= lo && v <= hi ? v : null);
+    if ('id' in body) {
+      if (body.id !== null && !finalWorks(state).some((w) => w.id === body.id)) fail(400, '找不到這部作品');
+      if (body.id !== sc.id) { sc.id = body.id; sc.page = 0; sc.pages = 1; }
+    }
+    if ('size' in body) { const v = int(body.size, 0, 4); if (v === null) fail(400, '字級錯誤'); if (v !== sc.size) { sc.size = v; sc.page = 0; } }
+    // 只接受目前這部作品的頁數回報，避免換作品時舊畫面的回報蓋掉新的
+    if ('pages' in body && body.for === sc.id) { const v = int(body.pages, 1, 500); if (v === null) fail(400, '頁數錯誤'); sc.pages = v; }
+    if ('page' in body) { const v = int(body.page, 0, 499); if (v === null) fail(400, '頁碼錯誤'); sc.page = v; }
+    if ('step' in body) { if (![-1, 1].includes(body.step)) fail(400, '翻頁錯誤'); sc.page += body.step; }
+    sc.page = Math.max(0, Math.min(sc.page, sc.pages - 1));
+    const w = finalWorks(state).find((x) => x.id === sc.id);
+    await commit(sc.id === before ? null : w ? `大螢幕投放〈${w.title}〉` : '大螢幕停止投放文本');
     return publicState(null, true);
   },
 

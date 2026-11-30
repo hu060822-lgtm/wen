@@ -219,6 +219,7 @@ function pageSig() {
   if (r === '/results') return JSON.stringify([r, S.phase, S.revival, S.final, S.settings, ['revival', 'final'].includes(S.phase) ? S.voters : 0]);
   if (r === '/admin') return JSON.stringify([r, adminKey ? A?.version : 'login', S.me?.id]);
   // 閱讀中不因其他人投票而重畫，避免捲動位置跳掉
+  if (r === '/screen') return JSON.stringify([r, S.screen, S.title, TX?.key, Boolean(TX?.works), TX?.error, Boolean(adminKey), innerWidth, innerHeight]);
   if (r.startsWith('/read')) return JSON.stringify([r, TX?.key, Boolean(TX?.works), TX?.error, textsKey(), S.phase === 'final', Boolean(S.me?.final)]);
   return JSON.stringify([r, S.version]);
 }
@@ -233,10 +234,11 @@ function render(force = false) {
   lastSig = sig;
   pendingRender = false;
   const r = route();
-  const page = r.startsWith('/read') ? pageRead : { '/': pageHome, '/vote': pageVote, '/results': pageResults, '/admin': pageAdmin, '/guide': pageGuide }[r] ?? pageHome;
+  document.body.classList.toggle('screen-mode', r === '/screen');
+  const page = r.startsWith('/read') ? pageRead : { '/screen': pageScreen, '/': pageHome, '/vote': pageVote, '/results': pageResults, '/admin': pageAdmin, '/guide': pageGuide }[r] ?? pageHome;
   page();
   const reading = r.startsWith('/read/') && TX?.works?.find((w) => w.id === r.split('/')[2]);
-  document.title = `${reading ? `〈${reading.title}〉` : r.startsWith('/read') ? '閱讀作品' : { '/vote': '我要投票', '/results': '開票結果', '/admin': '主持人後台', '/guide': '使用說明' }[r] ?? S.title}・模擬文學獎`;
+  document.title = `${reading ? `〈${reading.title}〉` : r.startsWith('/read') ? '閱讀作品' : { '/vote': '我要投票', '/results': '開票結果', '/admin': '主持人後台', '/guide': '使用說明', '/screen': '大螢幕文本' }[r] ?? S.title}・模擬文學獎`;
 }
 main.addEventListener('focusout', () => setTimeout(() => { if (pendingRender && !main.contains(document.activeElement)) render(); }, 0));
 
@@ -374,8 +376,8 @@ function pageGuide() {
         ${step(2, '核准評審', '評審申請加入時，後台最上方會出現「等待核准」。確認是現場的評審本人再按「核准」，不認識的名字就按「拒絕」。')}
         ${step(3, '開放敗部復活投票', '在「階段控制」按「敗部復活投票中」。投票進行中，後台會列出還沒投票的人；開放後就不能再有新評審加入。')}
         ${step(4, '公布敗部復活結果', '切到「敗部復活結果公布」，按「揭曉下一部」（或鍵盤 → 、空白鍵）一部一部公布；按錯可以按「收回上一個」（或 ←）。')}
-        ${step(5, '閱讀作品', '敗部復活揭曉完後切到「閱讀作品」，評審手機會開放複審作品全文，這段時間也可以加入新評審。主持人自己要投票的話，在後台「主持人也要投票」加入即可。')}
-        ${step(6, '複審投票與開票', '切到「複審投票中」讓評審給分，全員投完後切到「複審開票」，每按一次「開下一張」就開出一位評審的選票，大螢幕上的排名即時換位，就像選舉開票。')}
+        ${step(5, '閱讀作品', '敗部復活揭曉完後切到「閱讀作品」，評審手機會開放複審作品全文，這段時間也可以加入新評審。主持人自己要投票的話，在後台「主持人也要投票」加入即可。要把作品投到大螢幕上一起讀：投影電腦登入後台，按「在這台電腦開啟投影畫面」，再用手機後台的「大螢幕投放文本」選作品、翻頁、調字級。')}
+        ${step(6, '複審投票與開票', '切到「複審投票中」讓評審給分，全員投完後切到「複審開票」，每按一次「開下一部」就開出一部作品，大螢幕每 1.5 秒加上一位評審的分數，排名即時換位；最後有同分就進行驟死賽。')}
         ${step(7, '活動結束', '開完票可以在開票頁「下載結果公告圖」，也可以在後台「匯出 CSV」保存完整選票。')}
       </ol>
       <div class="panel-body g-tip"><b>出狀況時：</b>每次換階段、清除資料前都會自動備份，後台「自動備份」可以一鍵還原。所有主持人操作都會記錄在「最新動態」。</div>
@@ -444,7 +446,7 @@ async function loadTexts() {
   } catch (e) {
     if (TX.key === key) TX = { key, error: e.message };
   }
-  if (route().startsWith('/read')) { lastSig = ''; render(true); }
+  if (route().startsWith('/read') || route() === '/screen') { lastSig = ''; render(true); }
 }
 
 function readGate() {
@@ -561,6 +563,108 @@ function readerView(id) {
     e.currentTarget.setAttribute('aria-pressed', np.paper); e.currentTarget.textContent = np.paper ? '紙本' : '夜讀';
   });
 }
+
+// ---------- 大螢幕投放文本 ----------
+// 投影電腦先登入主持人後台，再打開「#/screen」。主持人在手機後台選作品、翻頁，大螢幕跟著換。
+// 全文只給主持人與評審，所以投影畫面一定要在已登入主持人的裝置上開。
+const SCR_FS = [3.2, 3.8, 4.5, 5.3, 6.2];  // 字級（vh）
+let scrCache = { key: '', pages: [] };
+let scrReported = '';
+
+function scrItems(w) {
+  const items = [{ k: 'title', html: `<p class="scr-tag${w.revived ? ' revived' : ''}">${w.revived ? '敗部復活' : '進入複審'}</p><h1 class="scr-title">〈${esc(w.title)}〉</h1>` }];
+  for (const line of (w.body ?? '主辦單位尚未提供這部作品的全文。').split('\n')) {
+    items.push(line.trim() ? { k: 'line', html: esc(line) } : { k: 'gap', html: '' });
+  }
+  while (items.length > 1 && items[items.length - 1].k === 'gap') items.pop();
+  if (w.notes?.length) {
+    items.push({ k: 'notes-h', html: '註解' });
+    for (const n of w.notes) items.push({ k: 'note', html: esc(n) });
+  }
+  return items;
+}
+const scrItemHtml = (it) => `<div class="scr-${it.k}">${it.html}</div>`;
+
+// 依投影畫面的實際大小分頁：一行一行放進去，放不下就換頁
+function scrPaginate(items, box) {
+  const m = box.cloneNode(false);
+  m.style.cssText = `position:absolute;left:-99999px;top:0;width:${box.clientWidth}px;height:${box.clientHeight}px;visibility:hidden;overflow:hidden`;
+  document.body.append(m);
+  const pages = [[]];
+  for (const it of items) {
+    const cur = pages[pages.length - 1];
+    if (!cur.length && it.k === 'gap') continue;  // 頁首不要空行
+    m.insertAdjacentHTML('beforeend', scrItemHtml(it));
+    if (m.scrollHeight > m.clientHeight + 1 && cur.length) {
+      m.innerHTML = '';
+      if (it.k === 'gap') { pages.push([]); continue; }
+      m.insertAdjacentHTML('beforeend', scrItemHtml(it));
+      pages.push([it]);
+    } else cur.push(it);
+  }
+  m.remove();
+  return pages.filter((p) => p.length);
+}
+
+function pageScreen() {
+  if (!adminKey) {
+    main.innerHTML = `<div class="scr scr-idle"><div class="scr-idle-in">
+      <p class="eyebrow"><span class="dot pulse"></span>大螢幕投放文本</p>
+      <h1>請先在這台電腦登入主持人後台</h1>
+      <p class="lead">作品全文只給主持人與評審，所以投影畫面要在已登入主持人的電腦上開啟。登入後在後台按「在這台電腦開啟投影畫面」。</p>
+      <p style="margin-top:24px"><a class="btn btn-primary" href="#/admin">登入主持人後台</a></p>
+    </div></div>`;
+    return;
+  }
+  if (TX?.key !== textsKey()) loadTexts();
+  const sc = S.screen ?? { id: null, page: 0, pages: 1, size: 2 };
+  const w = sc.id && TX?.works?.find((x) => x.id === sc.id);
+  const fsBtn = document.fullscreenEnabled ? `<button class="scr-fs" id="scrFs" title="全螢幕（快捷鍵 F）">${document.fullscreenElement ? '離開全螢幕' : '全螢幕'}</button>` : '';
+  if (!w) {
+    const loading = sc.id && !TX?.works;
+    main.innerHTML = `<div class="scr scr-idle">${fsBtn}<div class="scr-idle-in">
+      <p class="eyebrow"><span class="dot pulse"></span>LITERARY AWARD VOL.7</p>
+      <h1>${esc(S.title)}</h1>
+      <p class="lead">${loading ? '正在載入作品…' : TX?.error ? esc(TX.error) : '大螢幕待命中。主持人在後台「大螢幕投放文本」選一部作品，就會顯示在這裡。'}</p>
+    </div></div>`;
+    bindScreen();
+    return;
+  }
+  main.innerHTML = `<div class="scr" style="--scr-fs:${SCR_FS[sc.size] ?? SCR_FS[2]}vh">${fsBtn}
+    <div class="scr-body" id="scrBody"></div>
+    <div class="scr-foot"><span>〈${esc(w.title)}〉</span><span class="num" id="scrPos"></span></div>
+  </div>`;
+  const box = main.querySelector('#scrBody');
+  const key = JSON.stringify([w.id, w.title, sc.size, box.clientWidth, box.clientHeight, TX.key]);
+  if (scrCache.key !== key) scrCache = { key, pages: scrPaginate(scrItems(w), box) };
+  const pages = scrCache.pages;
+  const page = Math.min(sc.page, pages.length - 1);
+  box.innerHTML = pages[page].map(scrItemHtml).join('');
+  main.querySelector('#scrPos').textContent = pages.length > 1 ? `${page + 1} / ${pages.length}` : '';
+  // 把實際頁數回報給伺服器，主持人手機上才知道總共幾頁
+  const rep = `${key}|${pages.length}`;
+  if (sc.pages !== pages.length && scrReported !== rep) {
+    scrReported = rep;
+    api('/api/admin/screen', { method: 'POST', body: { pages: pages.length, for: w.id }, admin: true }).catch(() => {});
+  }
+  bindScreen();
+}
+function bindScreen() {
+  main.querySelector('#scrFs')?.addEventListener('click', toggleFullscreen);
+}
+function toggleFullscreen() {
+  if (document.fullscreenElement) document.exitFullscreen?.(); else document.documentElement.requestFullscreen?.().catch(() => {});
+}
+// 投影電腦上也能翻頁：← → 、PageUp / PageDown（簡報筆）、空白鍵；F 全螢幕
+document.addEventListener('keydown', (e) => {
+  if (route() !== '/screen' || !adminKey || e.altKey || e.ctrlKey || e.metaKey) return;
+  if (e.key === 'f' || e.key === 'F') { e.preventDefault(); toggleFullscreen(); return; }
+  const step = { ArrowRight: 1, ArrowDown: 1, PageDown: 1, ' ': 1, ArrowLeft: -1, ArrowUp: -1, PageUp: -1 }[e.key];
+  if (!step || !S.screen?.id) return;
+  e.preventDefault();
+  api('/api/admin/screen', { method: 'POST', body: { step }, admin: true }).catch((err) => toast(err.message, true));
+});
+window.addEventListener('resize', () => { if (route() === '/screen') { clearTimeout(window.__scrT); window.__scrT = setTimeout(() => render(), 200); } });
 
 // 閱讀頁快捷鍵：← → 翻上一部／下一部，Esc 回到總覽
 document.addEventListener('keydown', (e) => {
@@ -1227,6 +1331,7 @@ function pageAdmin() {
     </section>
 
     ${hostExtrasPanel(a)}
+    ${screenPanel(a)}
 
     <section class="grid g-2">
       <div class="panel">
@@ -1349,6 +1454,30 @@ function hostExtrasPanel(a) {
         <p class="small">切到「閱讀作品」階段後，已核准的評審可以在手機上閱讀所有複審作品全文（含復活作品）。全文只給評審與主持人，不會公開。</p>
         <p class="row" style="margin-top:12px"><a class="btn btn-ghost" href="#/read">預覽閱讀頁</a></p>
       </div>
+    </div>
+  </section>`;
+}
+
+// 大螢幕投放文本（主持人遙控）
+function screenPanel(a) {
+  const sc = a.screen ?? { id: null, page: 0, pages: 1, size: 2 };
+  const works = a.final.works;
+  const cur = works.find((w) => w.id === sc.id);
+  return `<section class="panel" style="border-color:rgba(58,160,255,.45)">
+    <div class="panel-head"><h2 class="panel-title">大螢幕投放文本</h2><span class="hint">投影電腦登入後台後開啟投影畫面，用這裡遙控</span></div>
+    <div class="panel-body">
+      <div class="scr-pick" role="group" aria-label="選擇要投放的作品">${works.map((w) => `<button data-scr="${w.id}" aria-pressed="${sc.id === w.id}">${q(w.title)}${w.revived ? '<span class="chip chip-gold">復活</span>' : ''}</button>`).join('')}</div>
+      ${cur ? `<div class="scr-ctl">
+        <button class="btn btn-ghost" data-scr-step="-1" ${sc.page <= 0 ? 'disabled' : ''}>‹ 上一頁</button>
+        <span class="scr-ctl-pos"><b class="num">${sc.page + 1}</b> / ${sc.pages} 頁</span>
+        <button class="btn btn-primary" data-scr-step="1" ${sc.page >= sc.pages - 1 ? 'disabled' : ''}>下一頁 ›</button>
+      </div>
+      <div class="row" style="margin-top:10px;justify-content:space-between">
+        <span class="row"><span class="small muted">字級</span><button class="btn btn-ghost btn-sm" data-scr-size="-1" ${sc.size <= 0 ? 'disabled' : ''} aria-label="縮小字級">A−</button><button class="btn btn-ghost btn-sm" data-scr-size="1" ${sc.size >= 4 ? 'disabled' : ''} aria-label="放大字級">A＋</button></span>
+        <button class="btn btn-ghost btn-sm" id="scrOff">停止投放</button>
+      </div>` : '<p class="hint" style="margin-top:10px">點一部作品，大螢幕就會顯示全文；可以在這裡翻頁、調字級。</p>'}
+      <p class="row" style="margin-top:14px"><a class="btn btn-ghost btn-sm" href="#/screen">在這台電腦開啟投影畫面</a></p>
+      <p class="hint" style="margin-top:6px">在投影電腦上：登入後台 → 按上面的按鈕 → 按 F 全螢幕。投影電腦也可以用鍵盤 ← → 或簡報筆翻頁。全文不會公開給沒有登入的人。</p>
     </div>
   </section>`;
 }
@@ -1498,6 +1627,10 @@ function bindAdmin() {
       toast(`已用「${r.name}」加入評審，可以投票了`);
     } catch (err) { toast(err.message, true); btn.disabled = false; }
   });
+  main.querySelectorAll('[data-scr]').forEach((b) => b.addEventListener('click', () => adminCall('/api/admin/screen', { id: A.screen?.id === b.dataset.scr ? null : b.dataset.scr })));
+  main.querySelectorAll('[data-scr-step]').forEach((b) => b.addEventListener('click', () => adminCall('/api/admin/screen', { step: Number(b.dataset.scrStep) })));
+  main.querySelectorAll('[data-scr-size]').forEach((b) => b.addEventListener('click', () => adminCall('/api/admin/screen', { size: (A.screen?.size ?? 2) + Number(b.dataset.scrSize) })));
+  main.querySelector('#scrOff')?.addEventListener('click', () => adminCall('/api/admin/screen', { id: null }));
   main.querySelector('#requireApproval').addEventListener('change', (e) => adminCall('/api/admin/settings', { requireApproval: e.target.checked }));
   main.querySelector('#backupNow').addEventListener('click', () => adminCall('/api/admin/backup', {}, '已備份'));
   main.querySelectorAll('[data-restore]').forEach((b) => b.addEventListener('click', async () => {
@@ -1586,4 +1719,4 @@ refresh().then(() => {
   if (store.get(SS_UPDATED, sessionStorage)) { store.set(SS_UPDATED, null, sessionStorage); toast('網站已更新到最新版本'); }
 });
 connect();
-document.addEventListener('fullscreenchange', () => { document.body.classList.toggle('fs', Boolean(document.fullscreenElement)); if (route() === '/results') { lastSig = ''; render(true); } });
+document.addEventListener('fullscreenchange', () => { document.body.classList.toggle('fs', Boolean(document.fullscreenElement)); if (['/results', '/screen'].includes(route())) { lastSig = ''; render(true); } });
