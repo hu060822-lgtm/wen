@@ -289,3 +289,15 @@ kbd { font-family: var(--display); border: 1px solid var(--rule-strong); border-
 /* 投影全螢幕：只留跑馬燈與內容 */
 body.fs .bar, body.fs footer { display: none; }
 body.fs main { max-width: none; }
+
+/* 掃描加入 */
+.qr-body { display: flex; gap: 20px; align-items: center; flex-wrap: wrap; }
+.qr-body img { width: 200px; height: 200px; background: #fff; padding: 8px; border-radius: 8px; flex: none; }
+.qr-body > div { flex: 1 1 220px; min-width: 0; }
+.qr-url { font-family: 'Barlow Condensed', sans-serif; font-size: 20px; font-weight: 700; word-break: break-all; margin: 0 0 8px; }
+body.fs .qr-body img { width: 260px; height: 260px; }
+
+/* 開票倒數與彩帶 */
+.flash .left { margin-left: 12px; color: var(--gold, #E6B84C); white-space: nowrap; }
+.confetti { position: fixed; inset: 0; pointer-events: none; z-index: 100; }
+.backups li .t { line-height: 1.4; }
