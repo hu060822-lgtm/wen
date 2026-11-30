@@ -52,36 +52,46 @@ test('複審選票必須是 1..N 不重複', () => {
   assert.match(validateScores({ a: 3, b: 2, x: 1 }, works), /全部 3 部/);
 });
 
-test('複審加總排序，同分比較最高分次數', () => {
+test('複審加總排序', () => {
   const s = base('final');
   s.works.finalist.push({ id: 'f3', title: '己' });
-  s.revival.ballots = {};
-  // 三部作品 → 3,2,1
   s.final.ballots = {
     a: { scores: { f1: 3, f2: 1, f3: 2 } },
     b: { scores: { f1: 1, f2: 3, f3: 2 } },
     c: { scores: { f1: 2, f2: 3, f3: 1 } },
   };
   const t = finalTally(s);
-  // f1=6, f2=7, f3=5
   assert.deepEqual(t.rows.map((r) => [r.id, r.total, r.rank]), [['f2', 7, 1], ['f1', 6, 2], ['f3', 5, 3]]);
+  assert.deepEqual(t.ties, []);
+});
 
+test('總分相同就並列，交給驟死賽決定；驟死賽同票可再一輪', () => {
+  const s = base('final');
+  s.works.finalist.push({ id: 'f3', title: '己' });
   s.final.ballots = {
     a: { scores: { f1: 3, f2: 1, f3: 2 } },
-    b: { scores: { f1: 1, f2: 2, f3: 3 } },
+    b: { scores: { f1: 1, f2: 3, f3: 2 } },
   };
-  // f1=4（一次 3 分）, f2=3, f3=5
-  const t2 = finalTally(s);
-  assert.deepEqual(t2.rows.map((r) => r.id), ['f3', 'f1', 'f2']);
+  // f1=4, f2=4, f3=4 → 三部同分並列第一（不再比最高分次數）
+  let t = finalTally(s);
+  assert.deepEqual(t.rows.map((r) => [r.rank, r.tied]), [[1, true], [1, true], [1, true]]);
+  assert.deepEqual(t.ties.map((x) => [x.rank, [...x.ids].sort()]), [[1, ['f1', 'f2', 'f3']]]);
 
-  s.final.ballots = {
-    a: { scores: { f1: 3, f2: 2, f3: 1 } },
-    b: { scores: { f1: 1, f2: 2, f3: 3 } },
-  };
-  // f1=4 (3,1), f2=4 (2,2), f3=4 (1,3) → f1 與 f3 各一次 3 分且各一次 1 分 → 並列第一；f2 第三
-  const t3 = finalTally(s);
-  const byId = Object.fromEntries(t3.rows.map((r) => [r.id, [r.rank, r.tied]]));
-  assert.deepEqual(byId, { f1: [1, true], f3: [1, true], f2: [3, false] });
+  // 驟死賽第一輪：f2 2 票、f1 1 票、f3 1 票 → f2 第一，f1 與 f3 仍並列第二
+  s.final.runoffs = [{ ids: ['f1', 'f2', 'f3'], status: 'closed', ballots: { a: 'f2', b: 'f2', c: 'f1', d: 'f3' } }];
+  t = finalTally(s);
+  assert.deepEqual(Object.fromEntries(t.rows.map((r) => [r.id, [r.rank, r.tied]])), { f2: [1, false], f1: [2, true], f3: [2, true] });
+  assert.deepEqual(t.ties.map((x) => [x.rank, [...x.ids].sort()]), [[2, ['f1', 'f3']]]);
+
+  // 進行中的驟死賽不影響結果
+  s.final.runoffs.push({ ids: ['f3', 'f1'], status: 'open', ballots: { a: 'f3' } });
+  assert.deepEqual(finalTally(s).ties.length, 1);
+
+  // 第二輪截止：f3 勝出
+  s.final.runoffs[1].status = 'closed';
+  t = finalTally(s);
+  assert.deepEqual(t.rows.map((r) => [r.id, r.rank]), [['f2', 1], ['f3', 2], ['f1', 3]]);
+  assert.deepEqual(t.ties, []);
 });
 
 test('閱讀作品階段：複審作品自動包含入圍與復活作品', () => {

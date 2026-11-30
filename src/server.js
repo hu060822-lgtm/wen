@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { createStore } from './store.js';
 import QRCode from 'qrcode';
 import { FINALISTS, REVIVAL } from './works.js';
-import { PHASES, PHASE_LABEL, revivalTally, finalWorks, validateScores, finalTally } from './logic.js';
+import { PHASES, PHASE_LABEL, revivalTally, finalWorks, validateScores, finalTally, runoffVotes } from './logic.js';
 import { createAdminAuth, createRateLimiter, cleanText, csvCell, shuffledOrder, clientIp } from './security.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -93,7 +93,7 @@ function freshState() {
     voters: {},
     pending: {},   // 等待主持人核准的加入／換裝置申請
     revival: { ballots: {} },
-    final: { ballots: {} },
+    final: { ballots: {}, runoffs: [] },   // runoffs：同分作品的驟死賽
     reveal: { revival: 0, final: 0 },
     log: [],
     secret: crypto.randomBytes(16).toString('hex'),
@@ -104,6 +104,7 @@ let state = (await store.load()) ?? freshState();
 state.reveal ??= { revival: 0, final: 0 };
 state.secret ??= crypto.randomBytes(16).toString('hex');
 state.pending ??= {};
+state.final.runoffs ??= [];
 state.settings.requireApproval ??= true;
 // 評審改為預設實名：開票明細顯示名字、公開誰已投票（只套用一次，之後依主持人設定）
 if (!state.settings.namedDefault) { state.settings.publicNames = true; state.settings.showVoted ??= true; state.settings.namedDefault = true; }
@@ -141,6 +142,8 @@ function broadcast() { const m = streamMessage(); for (const res of listeners) r
 
 // ---- 對外狀態 ----
 function phaseAtLeast(p) { return PHASES.indexOf(state.phase) >= PHASES.indexOf(p); }
+// 敗部復活結果開始揭曉後就鎖定：門檻、與會人數不能再改
+function revivalLocked() { return phaseAtLeast('reading') || (state.phase === 'revival_result' && state.reveal.revival > 0); }
 
 function voterLabel(id, i) {
   return state.settings.publicNames ? state.voters[id]?.name ?? '（已移除）' : `評審 ${String.fromCharCode(65 + (i % 26))}${i >= 26 ? Math.floor(i / 26) : ''}`;
@@ -177,7 +180,20 @@ function publicState(voterId, isAdmin = false, pendingId = null) {
   const shownBallots = sorted.map(([, b]) => ({ ...b, scores: pick(b.scores) }));
   const finalBallots = sorted.map(([id, b], i) => ({ label: voterLabel(id, i), scores: pick(b.scores) }));
   const tally = showFinal ? finalTally(state, shownBallots) : null;
-  if (tally && !isAdmin) tally.rows = tally.rows.filter((r) => visible.has(r.id));
+  if (tally && !isAdmin) {
+    tally.rows = tally.rows.filter((r) => visible.has(r.id));
+    tally.ties = tally.ties.filter((t) => t.ids.every((x) => visible.has(x)));
+  }
+  // 驟死賽：進行中的只公開「哪幾部、幾人已投、我投了誰」，得票等主持人截止才公開
+  const openRunoff = state.final.runoffs.find((r) => r.status === 'open');
+  const runoff = openRunoff ? {
+    round: openRunoff.round, ids: openRunoff.ids, rank: openRunoff.rank, total: openRunoff.total,
+    ballots: Object.keys(openRunoff.ballots).length,
+    voted: isAdmin || state.settings.showVoted ? Object.keys(openRunoff.ballots).map((v) => state.voters[v]?.name).filter(Boolean) : null,
+    mine: voterId ? openRunoff.ballots[voterId] ?? null : null,
+  } : null;
+  const runoffs = state.final.runoffs.filter((r) => r.status === 'closed')
+    .map((r) => ({ round: r.round, ids: r.ids, rank: r.rank, total: r.total, votes: runoffVotes(r), ballots: Object.keys(r.ballots).length }));
   const pend = pendingId && state.pending[pendingId];
   const me = voterId && state.voters[voterId]
     ? {
@@ -213,9 +229,12 @@ function publicState(voterId, isAdmin = false, pendingId = null) {
       revealed: worksShown,
       total: order.length,
       order: isAdmin ? order : order.slice(0, worksShown),
+      runoff,
+      runoffs,
     },
     log: state.log.slice(0, 20),
     reveal: isAdmin ? state.reveal : undefined,
+    revivalLocked: revivalLocked(),
     pending: isAdmin ? Object.entries(state.pending).sort((a, b) => a[1].at.localeCompare(b[1].at))
       .map(([id, p]) => ({ id, name: p.name, at: p.at, rebind: Boolean(p.target) })) : undefined,
     backups: isAdmin ? backupList : undefined,
@@ -380,6 +399,20 @@ const routes = {
     return publicState(id);
   },
 
+  // 驟死賽：在同分作品中選一部
+  'POST /api/runoff': async (req) => {
+    rateLimit('vote', req);
+    const id = voterFrom(req) ?? notApproved(req) ?? fail(401, '請先輸入名字加入投票');
+    const r = state.final.runoffs.find((x) => x.status === 'open');
+    if (!r || state.phase !== 'final_result') fail(409, '目前沒有進行中的驟死賽');
+    const { pick } = await readJson(req);
+    if (typeof pick !== 'string' || !r.ids.includes(pick)) fail(400, '請在同分作品中選一部');
+    const again = Object.hasOwn(r.ballots, id);
+    r.ballots[id] = pick;
+    await commit(`${state.settings.showVoted ? state.voters[id].name : '一位評審'} ${again ? '修改了' : '投出'}驟死賽選票`);
+    return publicState(id);
+  },
+
   // ---- 管理 ----
   'POST /api/admin/login': async (req) => {
     const ip = clientIp(req, TRUST_PROXY);
@@ -407,6 +440,9 @@ const routes = {
     state.phase = phase;
     if (phase === 'revival_result' && prev !== phase) state.reveal.revival = 0;
     if (phase === 'final_result' && prev !== phase) state.reveal.final = 0;
+    // 驟死賽只在複審開票階段進行；離開就取消進行中的那一輪，重新開放複審投票則全部作廢
+    if (phase !== 'final_result') state.final.runoffs = state.final.runoffs.filter((r) => r.status === 'closed');
+    if (PHASES.indexOf(phase) <= PHASES.indexOf('final')) state.final.runoffs = [];
     const after = finalWorks(state).map((w) => w.id).join();
     let note = '';
     if (before !== after && Object.keys(state.final.ballots).length) {
@@ -461,6 +497,9 @@ const routes = {
     const body = await readJson(req);
     const before = finalWorks(state).map((w) => w.id).join();
     const prevSettings = { ...state.settings };
+    const touchesRevival = ('threshold' in body && (body.threshold === 'gt' ? 'gt' : 'gte') !== state.settings.threshold)
+      || ('attendees' in body && body.attendees !== state.settings.attendees);
+    if (touchesRevival && revivalLocked()) fail(409, '敗部復活結果已經開始公布，門檻與與會人數已鎖定，結果不會再變動。');
     if ('threshold' in body) state.settings.threshold = body.threshold === 'gt' ? 'gt' : 'gte';
     if ('attendees' in body) {
       const a = body.attendees;
@@ -519,6 +558,41 @@ const routes = {
     return publicState(null, true);
   },
 
+  // 驟死賽：全部作品開完、有同分時，主持人把同分作品拿出來讓評審再投一次
+  'POST /api/admin/runoff': async (req) => {
+    requireAdmin(req);
+    const { action, ids } = await readJson(req);
+    const open = state.final.runoffs.find((r) => r.status === 'open');
+    if (state.phase !== 'final_result') fail(409, '驟死賽只能在「複審開票」階段進行');
+    const titles = (list) => list.map((w) => `〈${finalWorks(state).find((x) => x.id === w)?.title ?? w}〉`).join('、');
+    if (action === 'start') {
+      if (open) fail(409, '已經有一輪驟死賽在進行中');
+      if (state.reveal.final < workOrder().length) fail(409, '請先開完所有作品');
+      const tie = finalTally(state).ties.find((t) => Array.isArray(ids) && t.ids.length === ids.length && t.ids.every((x) => ids.includes(x)));
+      if (!tie) fail(400, '這幾部作品目前沒有同分');
+      const round = state.final.runoffs.length + 1;
+      state.final.runoffs.push({ round, ids: tie.ids, rank: tie.rank, total: tie.total, status: 'open', ballots: {}, at: now() });
+      await commit(`驟死賽第 ${round} 輪開始：${titles(tie.ids)}（第 ${tie.rank} 名同分 ${tie.total} 分）`);
+    } else if (action === 'close') {
+      if (!open) fail(409, '目前沒有進行中的驟死賽');
+      open.status = 'closed';
+      open.closedAt = now();
+      const v = runoffVotes(open);
+      await commit(`驟死賽第 ${open.round} 輪結果：${open.ids.map((x) => `${titles([x])} ${v[x]} 票`).join('、')}`);
+    } else if (action === 'cancel') {
+      if (!open) fail(409, '目前沒有進行中的驟死賽');
+      state.final.runoffs = state.final.runoffs.filter((r) => r !== open);
+      await commit(`主持人取消了驟死賽第 ${open.round} 輪`);
+    } else if (action === 'undo') {
+      // 收回最後一輪已公布的驟死賽（按錯時用）
+      const last = [...state.final.runoffs].reverse().find((r) => r.status === 'closed');
+      if (open || !last) fail(409, '沒有可以收回的驟死賽');
+      state.final.runoffs = state.final.runoffs.filter((r) => r !== last);
+      await commit(`主持人收回了驟死賽第 ${last.round} 輪的結果`);
+    } else fail(400, '未知的動作');
+    return publicState(null, true);
+  },
+
   // 主持人自己也是評審：在後台直接加入（已登入主持人，不需要再核准），這台裝置之後就能到「我要投票」投票。
   'POST /api/admin/self-join': async (req) => {
     requireAdmin(req);
@@ -574,9 +648,13 @@ const routes = {
     await backup(`移除 ${v.name} 之前`);
     for (const [pid, p] of Object.entries(state.pending)) if (p.target === id) delete state.pending[pid];
     delete state.voters[id];
-    delete state.revival.ballots[id];
+    // 敗部復活結果公布後，已投的復活票保留（結果不因有人離開或被移除而改變）；投票進行中移除則一併刪除（防冒名）
+    const keepRevival = phaseAtLeast('revival_result') && state.revival.ballots[id];
+    if (keepRevival) state.revival.ballots[id].name = v.name;
+    else delete state.revival.ballots[id];
     delete state.final.ballots[id];
-    await commit(`主持人移除了 ${v.name} 與其選票`);
+    for (const r of state.final.runoffs) if (r.status === 'open') delete r.ballots[id];
+    await commit(`主持人移除了 ${v.name}${keepRevival ? '（敗部復活票保留，結果不變）' : ' 與其選票'}`);
     return publicState(null, true);
   },
 
@@ -586,11 +664,13 @@ const routes = {
     if (['final', 'revival', 'all'].includes(scope)) await backup(`清除資料（${{ final: '複審選票', revival: '所有選票', all: '全部重設' }[scope]}）之前`);
     if (scope === 'final') {
       state.final.ballots = {};
+      state.final.runoffs = [];
       state.reveal.final = 0;
       await commit('主持人清除了複審選票');
     } else if (scope === 'revival') {
       state.revival.ballots = {};
       state.final.ballots = {};
+      state.final.runoffs = [];
       state.reveal = { revival: 0, final: 0 };
       await commit('主持人清除了敗部復活與複審選票');
     } else if (scope === 'all') {
@@ -608,7 +688,7 @@ const routes = {
     const lines = [];
     lines.push(['敗部復活', '評審', ...state.works.revival.map((w) => w.title)].map(q).join(','));
     for (const [id, b] of Object.entries(state.revival.ballots)) {
-      lines.push([q(''), q(state.voters[id]?.name ?? id), ...state.works.revival.map((w) => (b.ids.includes(w.id) ? 1 : 0))].join(','));
+      lines.push([q(''), q(state.voters[id]?.name ?? (b.name ? `${b.name}（已離開）` : id)), ...state.works.revival.map((w) => (b.ids.includes(w.id) ? 1 : 0))].join(','));
     }
     lines.push('');
     lines.push(['複審', '評審', ...fw.map((w) => w.title)].map(q).join(','));
@@ -618,6 +698,13 @@ const routes = {
     const t = finalTally(state);
     lines.push([q(''), q('總分'), ...fw.map((w) => t.rows.find((r) => r.id === w.id)?.total ?? 0)].join(','));
     lines.push([q(''), q('名次'), ...fw.map((w) => t.rows.find((r) => r.id === w.id)?.rank ?? '')].join(','));
+    state.final.runoffs.filter((r) => r.status === 'closed').forEach((r, i) => {
+      const v = runoffVotes(r);
+      lines.push('');
+      lines.push([q(`驟死賽 第 ${i + 1} 輪`), q('評審'), ...r.ids.map((id) => q(fw.find((w) => w.id === id)?.title ?? id))].join(','));
+      for (const [vid, pick] of Object.entries(r.ballots)) lines.push([q(''), q(state.voters[vid]?.name ?? vid), ...r.ids.map((id) => (pick === id ? 1 : 0))].join(','));
+      lines.push([q(''), q('得票'), ...r.ids.map((id) => v[id])].join(','));
+    });
     return { __raw: '﻿' + lines.join('\r\n'), type: 'text/csv; charset=utf-8', filename: 'literary-award-votes.csv' };
   },
 };
