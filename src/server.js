@@ -577,7 +577,9 @@ const routes = {
   'POST /api/admin/approve': async (req) => {
     requireAdmin(req);
     const { id, all } = await readJson(req);
-    const ids = all ? Object.keys(state.pending) : [id];
+    // 「全部核准」只核准新加入：換裝置會把別人的選票交給這台裝置，必須一筆一筆當面確認，避免有人冒名混在裡面
+    const ids = all ? Object.keys(state.pending).filter((x) => !(state.pending[x].target && state.voters[state.pending[x].target])) : [id];
+    if (all && !ids.length) fail(409, '沒有新加入的申請。換裝置的申請請逐筆當面確認後核准。');
     if (!ids.length || ids.some((x) => typeof x !== 'string' || !Object.hasOwn(state.pending, x))) fail(404, '找不到這筆申請');
     // 先檢查完再一次改動：中途失敗時不會留下改了一半的資料
     const plan = [];
