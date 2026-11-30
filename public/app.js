@@ -1470,7 +1470,7 @@ function bindAdmin() {
     if (await confirmDialog({ title: '全部拒絕', body: `要拒絕全部 ${A.pending.length} 筆申請嗎？被拒絕的人可以重新申請。`, ok: '全部拒絕', danger: true })) adminCall('/api/admin/reject', { all: true }, '已全部拒絕');
   });
   main.querySelector('#approveAll')?.addEventListener('click', async () => {
-    if (await confirmDialog({ title: '全部核准', body: `要核准全部 ${A.pending.length} 筆申請嗎？請先確認都是現場的評審本人。`, ok: '全部核准' })) adminCall('/api/admin/approve', { all: true }, '已全部核准');
+    if (await confirmDialog({ title: '全部核准', body: `要核准全部 ${A.pending.filter((p) => !p.rebind).length} 筆新加入申請嗎？請先確認都是現場的評審本人。${A.pending.some((p) => p.rebind) ? '<br><br>換裝置的申請不會一起核准，請逐筆當面確認後再按。' : ''}`, ok: '全部核准' })) adminCall('/api/admin/approve', { all: true }, '已全部核准');
   });
   main.querySelectorAll('[data-reject]').forEach((b) => b.addEventListener('click', async () => {
     if (await confirmDialog({ title: '拒絕申請', body: `要拒絕「${esc(b.dataset.name)}」的申請嗎？`, ok: '拒絕', danger: true })) adminCall('/api/admin/reject', { id: b.dataset.reject }, '已拒絕');

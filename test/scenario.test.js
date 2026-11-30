@@ -25,7 +25,7 @@ async function start() {
   server = spawn(process.execPath, ['src/server.js'], {
     cwd: ROOT,
     env: {
-      ...process.env, PORT: String(port), DATA_DIR: dataDir, ADMIN_PASSWORD: PASSWORD, DATABASE_URL: '', RENDER: '', NODE_ENV: 'test',
+      ...process.env, PORT: String(port), DATA_DIR: dataDir, ADMIN_PASSWORD: PASSWORD, DATABASE_URL: '', RENDER: '', NODE_ENV: 'test', TRUST_PROXY: '1',
       WORK_TEXTS: zlib.gzipSync(JSON.stringify(TEXTS)).toString('base64'),
     },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -554,4 +554,31 @@ test('驟死賽進行中不能收回作品；投票結束後不能再核准新�
   assert.equal((await A('/api/admin/reveal', { stage: 'final', action: 'reset' })).status, 409);
   assert.equal((await A('/api/admin/runoff', { action: 'cancel' })).status, 200);
   assert.equal((await A('/api/admin/reveal', { stage: 'final', action: 'prev' })).status, 200);
+});
+
+test('暴力猜密碼時每次換假 IP（偽造 X-Forwarded-For）也會被擋下', async () => {
+  await stop(); await start();  // 重新開始計次
+  let locked = 0;
+  for (let i = 0; i < 40; i++) {
+    const r = await call('/api/admin/login', { body: { password: `wrong-${i}` }, headers: { 'x-forwarded-for': `10.9.${i}.1` } });
+    if (r.status === 429) { locked = i; break; }
+    assert.equal(r.status, 401);
+  }
+  assert.ok(locked > 0 && locked <= 31, `第 ${locked} 次才擋下`);
+  // 已經登入的主持人不受影響
+  assert.equal((await call('/api/admin/state', { admin: ADMIN })).status, 200);
+});
+
+test('「全部核准」不會順便核准冒名的換裝置申請', async () => {
+  await A('/api/admin/reset', { scope: 'all' });
+  await A('/api/admin/settings', { requireApproval: true });
+  const t = await judges(['本人']);
+  const fake = await join('本人');   // 有人冒用「本人」的名字
+  await join('新評審');
+  assert.equal((await A('/api/admin/approve', { all: true })).status, 200);
+  const s = await adminState();
+  assert.deepEqual(s.pending.map((p) => p.name), ['本人'], '換裝置申請還在等逐筆確認');
+  assert.equal((await call('/api/state', { voter: t.本人 })).data.me.name, '本人', '原本的裝置沒有被登出');
+  assert.equal((await call('/api/state', { voter: fake })).data.me.pending, true);
+  assert.equal((await A('/api/admin/approve', { all: true })).status, 409);
 });

@@ -30,6 +30,8 @@ const IS_PROD = Boolean(process.env.RENDER || process.env.NODE_ENV === 'producti
 // 流量限制：現場評審常共用同一個 Wi-Fi 對外 IP，所以一般操作的限制很寬鬆；密碼錯誤則嚴格限制。
 const limits = {
   login: createRateLimiter({ limit: 10, windowMs: 10 * 60 * 1000 }),
+  // 不分來源的總量上限：X-Forwarded-For 可以被偽造，換假 IP 也繞不過這一關（主持人已登入的憑證不受影響）
+  loginAll: createRateLimiter({ limit: 30, windowMs: 10 * 60 * 1000 }),
   join: createRateLimiter({ limit: 60, windowMs: 60 * 1000 }),
   vote: createRateLimiter({ limit: 300, windowMs: 60 * 1000 }),
 };
@@ -436,11 +438,11 @@ const routes = {
   'POST /api/admin/login': async (req) => {
     const ip = clientIp(req, TRUST_PROXY);
     // 被擋住期間連正確密碼也不檢查，避免暴力猜測
-    const locked = limits.login.blocked(ip);
+    const locked = limits.login.blocked(ip) || limits.loginAll.blocked('all');
     if (locked) fail(429, `密碼錯誤太多次，請 ${locked} 秒後再試`);
     const { password } = await readJson(req);
     if (!auth.checkPassword(password)) {
-      const wait = limits.login.hit(ip);
+      const wait = Math.max(limits.login.hit(ip), limits.loginAll.hit('all'));
       if (wait) fail(429, `密碼錯誤太多次，請 ${wait} 秒後再試`);
       fail(401, '管理密碼錯誤');
     }
@@ -575,7 +577,9 @@ const routes = {
   'POST /api/admin/approve': async (req) => {
     requireAdmin(req);
     const { id, all } = await readJson(req);
-    const ids = all ? Object.keys(state.pending) : [id];
+    // 「全部核准」只核准新加入：換裝置會把別人的選票交給這台裝置，必須一筆一筆當面確認，避免有人冒名混在裡面
+    const ids = all ? Object.keys(state.pending).filter((x) => !(state.pending[x].target && state.voters[state.pending[x].target])) : [id];
+    if (all && !ids.length) fail(409, '沒有新加入的申請。換裝置的申請請逐筆當面確認後核准。');
     if (!ids.length || ids.some((x) => typeof x !== 'string' || !Object.hasOwn(state.pending, x))) fail(404, '找不到這筆申請');
     // 先檢查完再一次改動：中途失敗時不會留下改了一半的資料
     const plan = [];
