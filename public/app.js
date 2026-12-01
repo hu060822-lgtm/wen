@@ -2008,7 +2008,7 @@ function bindAdmin() {
   }));
   main.querySelectorAll('[data-reset]').forEach((b) => b.addEventListener('click', async () => {
     const scope = b.dataset.reset;
-    const text = { final: '清除所有複審選票？', revival: '清除所有敗部復活與複審選票？評審名單會保留。', all: '全部重設？評審名單、所有選票與紀錄都會刪除，階段回到「準備中」。作品名單會保留。' }[scope];
+    const text = { final: '清除所有複審選票？人氣遺珠獎與作者認領的結果也會一起清除。', revival: '清除所有敗部復活與複審選票（含人氣遺珠獎與作者認領）？評審名單會保留。', all: '全部重設？評審名單、所有選票與紀錄都會刪除，階段回到「準備中」。作品名單會保留。' }[scope];
     if (await confirmDialog({ title: '清除資料', body: `${text}此動作無法復原。`, ok: { final: '清除複審選票', revival: '清除所有選票', all: '全部重設' }[scope], danger: true })) {
       adminCall('/api/admin/reset', { scope }, '已清除');
     }
