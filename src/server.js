@@ -100,6 +100,10 @@ function freshState() {
     reveal: { revival: 0, final: 0 },
     // 大螢幕投放文本：主持人選一部作品，投影電腦（已登入主持人）大字顯示，主持人用手機翻頁
     screen: { id: null, page: 0, pages: 1, size: 2 },
+    // 作者認領：一次一部作品。guess＝評審指認作者 → shown＝公布指認票數 → claim＝開放認領 → done＝主持人確認作者
+    claim: { cur: null, rounds: {} },
+    // 人氣遺珠獎：前三名以外的作品，每位評審投一票給最喜歡的（不能投自己認領的作品）
+    popular: { status: 'open', ballots: {} },
     log: [],
     secret: crypto.randomBytes(16).toString('hex'),
   };
@@ -117,6 +121,9 @@ function normalize(s) {
   s.final.runoffs ??= [];
   s.reveal = { ...base.reveal, ...s.reveal };
   s.screen = { ...base.screen, ...s.screen };
+  s.claim = { ...base.claim, ...s.claim };
+  s.claim.rounds ??= {};
+  s.popular = { ...base.popular, ...s.popular };
   s.log ??= [];
   s.secret ??= base.secret;
   s.version ??= 1;
@@ -160,6 +167,109 @@ await refreshBackups();
 function streamMessage() { return `event: update\ndata: ${JSON.stringify({ v: state.version, build: BUILD })}\n\n`; }
 function broadcast() { const m = streamMessage(); for (const res of listeners) res.write(m); }
 
+// ---- 作者認領 ----
+const voterName = (id) => state.voters[id]?.name ?? null;
+// 依最終名次由後往前（第一名留到最後）
+function claimOrder() {
+  const rows = finalTally(state).rows;
+  return [...rows].reverse().map((r) => r.id);
+}
+function claimRound(work) { return state.claim.rounds[work] ?? null; }
+function guessTally(r) {
+  const n = {};
+  for (const t of Object.values(r.guesses)) n[t] = (n[t] ?? 0) + 1;
+  return Object.entries(n).map(([id, count]) => ({ name: voterName(id) ?? r.names?.[id] ?? '（已離開）', count, id }))
+    .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, 'zh-Hant'));
+}
+// 慧眼獎：猜中最多；偽裝獎：被最少人猜中的作者（只算有人指認的作品）
+function claimAwards() {
+  const done = Object.entries(state.claim.rounds).filter(([, r]) => r.stage === 'done' && r.author && r.author !== 'absent');
+  const hits = {};
+  const disguise = [];
+  for (const [, r] of done) {
+    const total = Object.keys(r.guesses).length;
+    const right = Object.entries(r.guesses).filter(([, t]) => t === r.author).map(([g]) => g);
+    for (const g of right) hits[g] = (hits[g] ?? 0) + 1;
+    if (total) disguise.push({ name: r.authorName, right: right.length, total });
+  }
+  const detective = Object.entries(hits).map(([id, n]) => ({ name: voterName(id) ?? '（已離開）', hits: n }))
+    .sort((a, b) => b.hits - a.hits || a.name.localeCompare(b.name, 'zh-Hant'));
+  disguise.sort((a, b) => a.right / a.total - b.right / b.total || a.name.localeCompare(b.name, 'zh-Hant'));
+  return { detective, disguise, rounds: done.length };
+}
+function claimView(voterId, isAdmin) {
+  if (!phaseAtLeast('claim') && !isAdmin) return null;
+  const works = finalWorks(state);
+  const title = (id) => works.find((w) => w.id === id)?.title ?? id;
+  const order = phaseAtLeast('final_result') ? claimOrder() : works.map((w) => w.id);
+  const list = order.map((id) => {
+    const r = claimRound(id);
+    return { id, title: title(id), stage: r?.stage ?? null, author: r?.stage === 'done' ? (r.author === 'absent' ? null : r.authorName) : undefined, absent: r?.stage === 'done' && r.author === 'absent' };
+  });
+  const cur = state.claim.cur;
+  const r = cur && claimRound(cur);
+  let current = null;
+  if (r) {
+    const showGuess = isAdmin || r.stage !== 'guess';
+    current = {
+      id: cur, title: title(cur), stage: r.stage,
+      guessed: Object.keys(r.guesses).length,
+      eligible: Object.keys(state.voters).length,
+      guessedNames: isAdmin || state.settings.showVoted ? Object.keys(r.guesses).map(voterName).filter(Boolean) : null,
+      tally: showGuess ? guessTally(r) : null,
+      claims: isAdmin ? Object.keys(r.claims).map((id) => ({ id, name: voterName(id) ?? '（已離開）' })) : Object.keys(r.claims).length,
+      author: r.stage === 'done' ? (r.author === 'absent' ? null : r.authorName) : undefined,
+      absent: r.stage === 'done' && r.author === 'absent',
+      correct: r.stage === 'done' && r.author !== 'absent'
+        ? Object.entries(r.guesses).filter(([, t]) => t === r.author).map(([g]) => voterName(g) ?? '（已離開）') : null,
+      mine: voterId ? { guess: r.guesses[voterId] ?? null, claimed: Boolean(r.claims[voterId]) } : null,
+    };
+  }
+  const all = list.length > 0 && list.every((x) => x.stage === 'done');
+  return {
+    cur, current, list, done: list.filter((x) => x.stage === 'done').length, total: list.length,
+    // 評審名單（指認用）
+    candidates: Object.entries(state.voters).sort((a, b) => a[1].joinedAt.localeCompare(b[1].joinedAt)).map(([id, v]) => ({ id, name: v.name })),
+    awards: all || isAdmin ? claimAwards() : null,
+    finished: all,
+  };
+}
+
+// ---- 人氣遺珠獎 ----
+function popularEligible() {
+  return finalTally(state).rows.filter((r) => r.rank > 3).map((r) => ({ id: r.id, title: r.title, rank: r.rank }));
+}
+// 這位評審已認領（主持人確認過）的作品
+function ownWorks(voterId) {
+  return Object.entries(state.claim.rounds).filter(([, r]) => r.stage === 'done' && r.author === voterId).map(([w]) => w);
+}
+const popPick = (b) => (typeof b === 'string' ? b : b?.work);
+function popularResults() {
+  const el = popularEligible();
+  const votes = Object.fromEntries(el.map((w) => [w.id, 0]));
+  for (const b of Object.values(state.popular.ballots)) if (Object.hasOwn(votes, popPick(b))) votes[popPick(b)] += 1;
+  const rows = el.map((w) => ({ ...w, votes: votes[w.id] })).sort((a, b) => b.votes - a.votes || a.rank - b.rank);
+  const top = rows[0]?.votes ?? 0;
+  for (const r of rows) r.winner = top > 0 && r.votes === top;
+  return rows;
+}
+function popularView(voterId, isAdmin) {
+  if (!phaseAtLeast('popular') && !isAdmin) return null;
+  if (!phaseAtLeast('final_result')) return null;
+  const closed = state.popular.status === 'closed';
+  const voted = Object.keys(state.popular.ballots);
+  return {
+    status: state.popular.status,
+    eligible: popularEligible(),
+    ballots: voted.length,
+    eligibleVoters: Object.keys(state.voters).length,
+    voted: isAdmin || state.settings.showVoted ? voted.map((id) => state.voters[id]?.name).filter(Boolean) : null,
+    results: closed || isAdmin ? popularResults() : null,
+    mine: voterId ? popPick(state.popular.ballots[voterId]) ?? null : null,
+    own: voterId ? ownWorks(voterId) : [],
+  };
+}
+
 // ---- 對外狀態 ----
 function phaseAtLeast(p) { return PHASES.indexOf(state.phase) >= PHASES.indexOf(p); }
 // 敗部復活結果開始揭曉後就鎖定：門檻、與會人數不能再改
@@ -189,7 +299,7 @@ function publicState(voterId, isAdmin = false, pendingId = null) {
     const hidden = new Set(revivalRows.filter((r) => !r.revealed).map((r) => r.id));
     fw = fw.filter((w) => !hidden.has(w.id));
   }
-  const showFinal = isAdmin || state.phase === 'final_result' || (state.phase === 'final' && state.settings.liveFinal);
+  const showFinal = isAdmin || phaseAtLeast('final_result') || (state.phase === 'final' && state.settings.liveFinal);
   const sorted = finalOrder();
   const finalTotal = sorted.length;
   // 複審逐部開票：開票順序由伺服器打散；開票階段只給已開出的作品分數，還沒開的作品連分數都不送出去。
@@ -259,6 +369,8 @@ function publicState(voterId, isAdmin = false, pendingId = null) {
     screenGen: state.screenGen ?? 0,
     // 只有作品編號與頁碼；全文仍然只從 /api/texts 給主持人與評審
     screen: { ...state.screen, id: finalWorks(state).some((w) => w.id === state.screen.id) ? state.screen.id : null },
+    claim: claimView(voterId, isAdmin),
+    popular: popularView(voterId, isAdmin),
     pending: isAdmin ? Object.entries(state.pending).sort((a, b) => a[1].at.localeCompare(b[1].at))
       .map(([id, p]) => ({ id, name: p.name, at: p.at, rebind: Boolean(p.target) })) : undefined,
     backups: isAdmin ? backupList : undefined,
@@ -346,6 +458,8 @@ const JOIN_CLOSED = {
   revival: '敗部復活投票已經開始，現在不能加入。敗部復活結果公布後、閱讀作品期間（複審投票開始前）可以加入。',
   final: '複審投票已經開始，現在不能加入評審。',
   final_result: '投票已經結束，現在不能加入評審。',
+  claim: '投票已經結束，現在不能加入評審。',
+  popular: '投票已經結束，現在不能加入評審。',
 };
 
 // ---- 路由 ----
@@ -609,7 +723,7 @@ const routes = {
       const p = state.pending[pid];
       if (p.target && state.voters[p.target]) { plan.push([pid, p]); continue; }
       // 複審已截止：不再加入新評審（否則新人可以在驟死賽投票），只能核准換裝置
-      if (state.phase === 'final_result') { skipped.push(p.name); continue; }
+      if (phaseAtLeast('final_result')) { skipped.push(p.name); continue; }
       // 新加入：名字被別人用走了（例如主持人自己用了同一個名字），保留申請讓主持人處理
       if (taken.has(p.name.toLowerCase())) { skipped.push(p.name); continue; }
       if (room <= 0) { skipped.push(p.name); continue; }
@@ -743,6 +857,116 @@ const routes = {
   },
   'GET /api/screen/check': (req) => { requireScreen(req); return { ok: true }; },
 
+  'POST /api/popular': async (req) => {
+    rateLimit('vote', req);
+    const { pick } = await readJson(req);
+    const id = voterFrom(req) ?? notApproved(req) ?? fail(401, '請先輸入名字加入投票');
+    if (state.phase !== 'popular' || state.popular.status !== 'open') fail(409, '人氣遺珠獎投票已經截止，這張票沒有被計入');
+    if (typeof pick !== 'string' || !popularEligible().some((w) => w.id === pick)) fail(400, '請在可投的作品中選一部（前三名不列入）');
+    if (ownWorks(id).includes(pick)) fail(400, '不能投給自己的作品');
+    const again = Object.hasOwn(state.popular.ballots, id);
+    state.popular.ballots[id] = pick;
+    await commit(state.settings.showVoted ? `${state.voters[id].name} ${again ? '修改了' : '投出'}人氣遺珠獎選票` : null);
+    return publicState(id);
+  },
+  'POST /api/admin/popular': async (req) => {
+    requireAdmin(req);
+    const { action } = await readJson(req);
+    if (state.phase !== 'popular') fail(409, '請先切換到「人氣遺珠獎」階段');
+    if (action === 'close') {
+      if (state.popular.status === 'closed') fail(409, '已經截止了');
+      await backup('人氣遺珠獎截止之前');
+      state.popular.status = 'closed';
+      const win = popularResults().filter((r) => r.winner);
+      await commit(win.length ? `人氣遺珠獎揭曉：${win.map((w) => `〈${w.title}〉`).join('、')}（${win[0].votes} 票）` : '人氣遺珠獎截止（沒有人投票）');
+    } else if (action === 'reopen') {
+      if (state.popular.status === 'open') fail(409, '投票還在進行中');
+      state.popular.status = 'open';
+      await commit('主持人重新開放人氣遺珠獎投票');
+    } else fail(400, '未知的動作');
+    return publicState(null, true);
+  },
+
+  // 作者認領：評審指認作者（不能指自己）、作者按「這是我的作品」
+  'POST /api/claim/guess': async (req) => {
+    rateLimit('vote', req);
+    const { work, target } = await readJson(req);
+    const id = voterFrom(req) ?? notApproved(req) ?? fail(401, '請先輸入名字加入投票');
+    const r = state.phase === 'claim' && state.claim.cur === work ? claimRound(work) : null;
+    if (!r || r.stage !== 'guess') fail(409, '指認已經截止，這張票沒有被計入');
+    if (typeof target !== 'string' || !state.voters[target]) fail(400, '請選一位評審');
+    if (target === id) fail(400, '不能指認自己');
+    const again = Object.hasOwn(r.guesses, id);
+    r.guesses[id] = target;
+    await commit(state.settings.showVoted ? `${state.voters[id].name} ${again ? '修改了' : '送出'}指認` : null);
+    return publicState(id);
+  },
+  'POST /api/claim/mine': async (req) => {
+    rateLimit('vote', req);
+    const { work, cancel } = await readJson(req);
+    const id = voterFrom(req) ?? notApproved(req) ?? fail(401, '請先輸入名字加入投票');
+    const r = state.phase === 'claim' && state.claim.cur === work ? claimRound(work) : null;
+    if (!r || r.stage !== 'claim') fail(409, '現在不是認領時間');
+    if (cancel) delete r.claims[id]; else r.claims[id] = now();
+    await commit(null);
+    return publicState(id);
+  },
+  'POST /api/admin/claim': async (req) => {
+    requireAdmin(req);
+    const { action, work, author } = await readJson(req);
+    if (state.phase !== 'claim') fail(409, '請先切換到「作者認領」階段');
+    const works = finalWorks(state);
+    const title = (w) => works.find((x) => x.id === w)?.title ?? w;
+    const cur = state.claim.cur;
+    const r = cur && claimRound(cur);
+    if (action === 'open') {
+      if (!works.some((w) => w.id === work)) fail(400, '找不到這部作品');
+      if (r && r.stage !== 'done' && cur !== work && (Object.keys(r.guesses).length || r.stage !== 'guess')) {
+        fail(409, `〈${title(cur)}〉還沒確認作者，請先完成或收回那一部`);
+      }
+      state.claim.rounds[work] ??= { stage: 'guess', guesses: {}, claims: {}, author: null, at: now() };
+      state.claim.cur = work;
+      await commit(claimRound(work).stage === 'done' ? null : `作者認領：〈${title(work)}〉開始指認作者`);
+    } else if (action === 'close_guess') {
+      if (!r || r.stage !== 'guess') fail(409, '目前沒有進行中的指認');
+      r.stage = 'shown';
+      await commit(`〈${title(cur)}〉指認截止（${Object.keys(r.guesses).length} 人指認）`);
+    } else if (action === 'open_claim') {
+      if (!r || r.stage !== 'shown') fail(409, '請先截止指認');
+      r.stage = 'claim';
+      await commit(`〈${title(cur)}〉開放作者認領`);
+    } else if (action === 'confirm') {
+      if (!r || r.stage !== 'claim') fail(409, '請先開放認領');
+      if (author === 'absent') { r.author = 'absent'; r.authorName = null; }
+      else {
+        if (typeof author !== 'string' || !state.voters[author]) fail(400, '請選擇作者');
+        r.author = author; r.authorName = state.voters[author].name;
+      }
+      // 名字快照：之後有人離開，揭曉結果也不變
+      r.names = Object.fromEntries(Object.values(r.guesses).map((t) => [t, voterName(t)]));
+      r.stage = 'done';
+      r.doneAt = now();
+      const right = r.author === 'absent' ? 0 : Object.values(r.guesses).filter((t) => t === r.author).length;
+      await commit(r.author === 'absent' ? `〈${title(cur)}〉作者未到場` : `〈${title(cur)}〉的作者是 ${r.authorName}！${right} 人猜中`);
+    } else if (action === 'undo') {
+      if (!r) fail(409, '目前沒有作品');
+      const back = { done: 'claim', claim: 'shown', shown: 'guess' }[r.stage];
+      if (!back) fail(409, '已經是第一步了');
+      if (r.stage === 'done') { r.author = null; r.authorName = null; }
+      r.stage = back;
+      await commit(`主持人收回〈${title(cur)}〉的上一步`);
+    } else if (action === 'restart') {
+      if (!works.some((w) => w.id === work)) fail(400, '找不到這部作品');
+      delete state.claim.rounds[work];
+      if (state.claim.cur === work) state.claim.cur = null;
+      await commit(`主持人重來〈${title(work)}〉的作者認領`);
+    } else if (action === 'clear') {
+      state.claim.cur = null;
+      await commit(null);
+    } else fail(400, '未知的動作');
+    return publicState(null, true);
+  },
+
   // 主持人自己也是評審：在後台直接加入（已登入主持人，不需要再核准），這台裝置之後就能到「我要投票」投票。
   'POST /api/admin/self-join': async (req) => {
     requireAdmin(req);
@@ -750,7 +974,7 @@ const routes = {
     if (current) return { token: null, name: state.voters[current].name, state: publicState(null, true) };
     const stalePending = pendingFrom(req);
     if (stalePending) delete state.pending[stalePending];  // 這台裝置之前送出的申請不再需要
-    if (state.phase === 'final_result') fail(409, '投票已經結束，不能再加入評審');
+    if (phaseAtLeast('final_result')) fail(409, '投票已經結束，不能再加入評審');
     const { name } = await readJson(req);
     const n = cleanText(name, 20) || '主持人';
     if (Object.values(state.voters).some((v) => sameName(v.name, n))) fail(409, `已經有評審叫「${n}」，請換一個名字`);
@@ -814,6 +1038,13 @@ const routes = {
     if (keepFinal) state.final.ballots[id].name = v.name;
     else delete state.final.ballots[id];
     for (const r of state.final.runoffs) if (r.status === 'open') delete r.ballots[id];
+    if (state.popular.status === 'open') delete state.popular.ballots[id];
+    else if (state.popular.ballots[id]) state.popular.ballots[id] = { ...state.popular.ballots[id], name: v.name };
+    for (const r of Object.values(state.claim.rounds)) {
+      if (r.stage === 'done') continue;
+      delete r.guesses[id]; delete r.claims[id];
+      for (const [g, t] of Object.entries(r.guesses)) if (t === id) delete r.guesses[g];  // 被指認的人不在了
+    }
     const kept = [keepRevival && '敗部復活票', keepFinal && '複審票'].filter(Boolean);
     await commit(`主持人移除了 ${v.name}${kept.length ? `（已投的${kept.join('與')}保留，結果不變）` : ' 與其選票'}`);
     return publicState(null, true);
@@ -827,6 +1058,7 @@ const routes = {
       state.final.ballots = {};
       state.final.runoffs = [];
       state.reveal.final = 0;
+      state.popular = { status: 'open', ballots: {} };
       await commit('主持人清除了複審選票');
     } else if (scope === 'revival') {
       state.revival.ballots = {};

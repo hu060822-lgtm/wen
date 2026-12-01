@@ -452,7 +452,15 @@ body.fs .qr-body img { width: 260px; height: 260px; }
 .ro-pick button[aria-checked="true"] { border-color: var(--gold); background: rgba(230,184,76,.12); }
 .ro-pick button[aria-checked="true"] .box { background: var(--gold); border-color: var(--gold); color: var(--ink); }
 @media (max-width: 560px) { .ro-bars li { grid-template-columns: minmax(0, 1fr) auto auto; } .ro-bars .tr { grid-column: 1 / -1; grid-row: 2; } }
-@media (prefers-reduced-motion: reduce) { .ro-bars .tr i { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .ro-bars .tr i, .cl-reveal { animation: none; } }
+.cl-reveal { margin: 6px 0 10px; font-family: var(--serif); font-weight: 900; font-size: clamp(40px, 9vw, 88px); line-height: 1.1; color: var(--gold); animation: cl-pop .7s var(--ease) both; overflow-wrap: anywhere; }
+@keyframes cl-pop { from { opacity: 0; transform: scale(.85); letter-spacing: .3em; } }
+.cl-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.cl-list li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 12px; border-radius: 6px; border: 1px solid var(--rule); }
+.cl-list li .t { font-family: var(--serif); font-weight: 700; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cl-list li.now { border-color: var(--gold); background: rgba(230,184,76,.1); }
+.cl-list li b { color: var(--gold); white-space: nowrap; }
+
 
 /* ---------- 大螢幕投放文本 ---------- */
 body.screen-mode .top, body.screen-mode footer { display: none; }

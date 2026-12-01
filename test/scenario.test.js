@@ -642,3 +642,114 @@ test('投影模式：獨立密碼，只能看全文與翻頁，沒有後台權�
   await A('/api/admin/screen-password', { password: null });
   assert.equal((await call('/api/screen/login', { body: { password: 'projector2' } })).status, 401);
 });
+
+test('人氣遺珠獎：排除前三名、截止前不公開、截止後不能再投', async () => {
+  await A('/api/admin/reset', { scope: 'all' });
+  const t = await judges(['甲', '乙', '丙', '丁']);
+  await phase('final');
+  const works = (await call('/api/state')).data.final.works;
+  assert.equal(works.length, 6);
+  // 名次：f1 > f2 > f3 > f4 > f5 > f6
+  for (const n of Object.keys(t)) assert.equal((await call('/api/final', { body: { scores: scoresFor(works, [6, 5, 4, 3, 2, 1]) }, voter: t[n] })).status, 200);
+  assert.equal((await call('/api/popular', { body: { pick: 'f4' }, voter: t.甲 })).status, 409, '還沒到人氣遺珠獎');
+  await phase('final_result');
+  await A('/api/admin/reveal', { stage: 'final', action: 'all' });
+  await phase('popular');
+  let pub = (await call('/api/state', { voter: t.甲 })).data;
+  assert.deepEqual(pub.popular.eligible.map((w) => w.id), ['f4', 'f5', 'f6']);
+  assert.equal((await call('/api/popular', { body: { pick: 'f1' }, voter: t.甲 })).status, 400, '前三名不能投');
+  assert.equal((await call('/api/popular', { body: { pick: 'zzz' }, voter: t.甲 })).status, 400);
+  assert.equal((await call('/api/popular', { body: { pick: 'f5' } })).status, 401, '沒加入不能投');
+  assert.equal((await A('/api/popular', { pick: 'f5' })).status, 401, '主持人憑證不能當選票');
+  for (const [n, p] of [['甲', 'f5'], ['乙', 'f5'], ['丙', 'f6'], ['丁', 'f4']]) assert.equal((await call('/api/popular', { body: { pick: p }, voter: t[n] })).status, 200);
+  await call('/api/popular', { body: { pick: 'f6' }, voter: t.丁 });  // 改票
+  pub = (await call('/api/state')).data;
+  assert.equal(pub.popular.results, null, '截止前不公開票數');
+  assert.equal(pub.popular.ballots, 4);
+  assert.equal((await call('/api/admin/popular', { body: { action: 'close' } })).status, 401, '只有主持人能截止');
+  assert.equal((await A('/api/admin/popular', { action: 'close' })).status, 200);
+  pub = (await call('/api/state')).data;
+  assert.deepEqual(pub.popular.results.filter((r) => r.winner).map((r) => r.id).sort(), ['f5', 'f6'], '同票並列');
+  assert.equal((await call('/api/popular', { body: { pick: 'f4' }, voter: t.甲 })).status, 409, '截止後不能投');
+  assert.match(pub.log[0].message, /人氣遺珠獎揭曉/);
+});
+
+test('作者認領：不能指認自己、指認截止前不公開、逐步揭曉與獎項、防亂按', async () => {
+  // 延續上一個測試的名次：認領順序是 f6 → f1
+  const st = await adminState();
+  const ids = Object.fromEntries(st.voters.map((v) => [v.name, v.id]));
+  const toks = {};
+  await A('/api/admin/reset', { scope: 'all' });
+  Object.assign(toks, await judges(['甲', '乙', '丙', '丁']));
+  const vs = (await adminState()).voters;
+  for (const v of vs) ids[v.name] = v.id;
+  await phase('final');
+  const works = (await call('/api/state')).data.final.works;
+  for (const n of Object.keys(toks)) await call('/api/final', { body: { scores: scoresFor(works, [6, 5, 4, 3, 2, 1]) }, voter: toks[n] });
+  await phase('final_result');
+  await A('/api/admin/reveal', { stage: 'final', action: 'all' });
+  assert.equal((await A('/api/admin/claim', { action: 'open', work: 'f6' })).status, 409, '要先切到作者認領');
+  assert.equal((await call('/api/state')).data.claim, null, '認領前不公開評審名單');
+  await phase('claim');
+  let pub = (await call('/api/state', { voter: toks.甲 })).data;
+  assert.deepEqual(pub.claim.list.map((w) => w.id), ['f6', 'f5', 'f4', 'f3', 'f2', 'f1'], '從最後一名開始');
+  assert.equal((await call('/api/admin/claim', { body: { action: 'open', work: 'f6' } })).status, 401);
+  assert.equal((await A('/api/admin/claim', { action: 'open', work: 'f6' })).status, 200);
+  const G = (n, target, work = 'f6') => call('/api/claim/guess', { body: { work, target: ids[target] }, voter: toks[n] });
+  assert.equal((await G('甲', '甲')).status, 400, '不能指認自己');
+  assert.equal((await call('/api/claim/guess', { body: { work: 'f6', target: 'nobody' }, voter: toks.甲 })).status, 400);
+  assert.equal((await G('甲', '乙', 'f5')).status, 409, '不是目前這部');
+  assert.equal((await call('/api/claim/guess', { body: { work: 'f6', target: ids.乙 } })).status, 401);
+  for (const [n, x] of [['甲', '乙'], ['乙', '丙'], ['丙', '乙'], ['丁', '乙']]) assert.equal((await G(n, x)).status, 200);
+  pub = (await call('/api/state', { voter: toks.甲 })).data;
+  assert.equal(pub.claim.current.tally, null, '指認中不公開票數');
+  assert.equal(pub.claim.current.mine.guess, ids.乙);
+  assert.equal((await call('/api/claim/mine', { body: { work: 'f6' }, voter: toks.乙 })).status, 409, '還沒開放認領');
+  assert.equal((await A('/api/admin/claim', { action: 'open', work: 'f5' })).status, 409, '這部還沒完成不能換');
+  assert.equal((await A('/api/admin/claim', { action: 'confirm', author: ids.乙 })).status, 409, '要照順序');
+  await A('/api/admin/claim', { action: 'close_guess' });
+  assert.equal((await G('甲', '丙')).status, 409, '截止後不能再指認');
+  pub = (await call('/api/state')).data;
+  assert.deepEqual(pub.claim.current.tally.map((x) => [x.name, x.count]), [['乙', 3], ['丙', 1]]);
+  await A('/api/admin/claim', { action: 'open_claim' });
+  assert.equal((await call('/api/claim/mine', { body: { work: 'f6' }, voter: toks.乙 })).status, 200);
+  pub = (await call('/api/state')).data;
+  assert.equal(pub.claim.current.claims, 1, '公開只看到人數');
+  assert.equal(pub.claim.current.author, undefined);
+  assert.equal((await A('/api/admin/claim', { action: 'confirm', author: 'bogus' })).status, 400);
+  await A('/api/admin/claim', { action: 'confirm', author: ids.乙 });
+  pub = (await call('/api/state')).data;
+  assert.equal(pub.claim.current.author, '乙');
+  assert.deepEqual(pub.claim.current.correct.sort(), ['丁', '丙', '甲'].sort());
+  assert.equal(pub.claim.awards, null, '全部揭曉前不公布獎項');
+  // 收回後重新確認
+  await A('/api/admin/claim', { action: 'undo' });
+  assert.equal((await call('/api/state')).data.claim.current.stage, 'claim');
+  await A('/api/admin/claim', { action: 'confirm', author: ids.乙 });
+
+  // 其他五部：f5 丙寫的、沒人猜中；其餘作者未到場
+  await A('/api/admin/claim', { action: 'open', work: 'f5' });
+  for (const [n, x] of [['甲', '乙'], ['乙', '甲'], ['丙', '甲'], ['丁', '乙']]) await G(n, x, 'f5');
+  await A('/api/admin/claim', { action: 'close_guess' });
+  await A('/api/admin/claim', { action: 'open_claim' });
+  await A('/api/admin/claim', { action: 'confirm', author: ids.丙 });
+  for (const w of ['f4', 'f3', 'f2', 'f1']) {
+    await A('/api/admin/claim', { action: 'open', work: w });
+    await A('/api/admin/claim', { action: 'close_guess' });
+    await A('/api/admin/claim', { action: 'open_claim' });
+    assert.equal((await A('/api/admin/claim', { action: 'confirm', author: 'absent' })).status, 200);
+  }
+  pub = (await call('/api/state')).data;
+  assert.equal(pub.claim.finished, true);
+  assert.deepEqual(pub.claim.awards.detective.map((x) => [x.name, x.hits]).sort(), [['丁', 1], ['丙', 1], ['甲', 1]].sort());
+  assert.deepEqual(pub.claim.awards.disguise[0], { name: '丙', right: 0, total: 4 });
+  // 人氣遺珠獎：已確認的作者不能投自己的作品
+  await phase('popular');
+  assert.equal((await call('/api/popular', { body: { pick: 'f5' }, voter: toks.丙 })).status, 400);
+  assert.equal((await call('/api/popular', { body: { pick: 'f4' }, voter: toks.丙 })).status, 200);
+  // 移除評審：認領結果與名字不變
+  await phase('claim');
+  await A('/api/admin/voter/delete', { id: ids.乙 });
+  pub = (await call('/api/state')).data;
+  assert.equal(pub.claim.list.find((w) => w.id === 'f6').author, '乙');
+});
