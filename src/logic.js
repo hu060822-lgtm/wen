@@ -1,6 +1,6 @@
 // 純計票邏輯：不碰 I/O，方便測試。
 
-export const PHASES = ['waiting', 'revival', 'revival_result', 'reading', 'final', 'final_result'];
+export const PHASES = ['waiting', 'revival', 'revival_result', 'reading', 'final', 'final_result', 'popular', 'claim'];
 
 export const PHASE_LABEL = {
   waiting: '準備中',
@@ -9,6 +9,8 @@ export const PHASE_LABEL = {
   reading: '閱讀作品',
   final: '複審投票中',
   final_result: '複審開票',
+  popular: '人氣遺珠獎',
+  claim: '作者認領',
 };
 
 /** 敗部復活：與會人數與門檻。 */

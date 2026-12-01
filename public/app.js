@@ -22,7 +22,7 @@ let screenBack = null;  // 主持人登入憑證（有效 12 小時）
 store.set('wen.adminKey', null, sessionStorage);       // 舊版存的是密碼，清掉
 let lastSig = '';
 let pendingRender = false;
-const draft = { revival: null, final: null, finalKey: '' };
+const draft = { revival: null, final: null, finalKey: '', popular: null, claim: null };
 
 // 未送出的選票草稿存在這台裝置：重新整理、切換頁面、網站更新後都不會不見。
 function draftKey() { return S?.me ? `${LS_DRAFT}.${S.me.id}` : null; }
@@ -222,7 +222,7 @@ function renderChrome() {
 
 function pageSig() {
   const r = route();
-  if (r === '/results') return JSON.stringify([r, S.phase, S.revival, S.final, S.settings, ['revival', 'final'].includes(S.phase) ? S.voters : 0]);
+  if (r === '/results') return JSON.stringify([r, S.phase, S.revival, S.final, S.popular, S.claim, S.settings, ['revival', 'final'].includes(S.phase) ? S.voters : 0]);
   if (r === '/admin') return JSON.stringify([r, adminKey ? A?.version : 'login', S.me?.id]);
   // 閱讀中不因其他人投票而重畫，避免捲動位置跳掉
   if (r === '/screen') return JSON.stringify([r, S.screen, S.title, TX?.key, Boolean(TX?.works), TX?.error, Boolean(adminKey), Boolean(screenKey), innerWidth, innerHeight]);
@@ -264,6 +264,8 @@ function phaseBanner() {
     reading: ['閱讀作品時間：複審作品全文已開放', '#/read', '開始閱讀 ›', 'blue'],
     final: ['複審點數制投票進行中', '#/vote', '前往投票 ›', 'blue'],
     final_result: ['複審開票中！排名即將揭曉', '#/results', '進入開票 ›', ''],
+    popular: ['人氣遺珠獎投票中：前三名以外，投給你最喜歡的一首', S.me && !S.me.pending ? '#/vote' : '#/results', S.me && !S.me.pending ? '前往投票 ›' : '看結果 ›', 'blue'],
+    claim: ['作者認領：猜猜這首詩是誰寫的', S.me && !S.me.pending ? '#/vote' : '#/results', S.me && !S.me.pending ? '前往指認 ›' : '看大螢幕 ›', 'blue'],
   }[S.phase];
   if (S.phase === 'final_result' && S.final.runoff) {
     return `<a class="banner blue" href="${S.me && !S.me.pending ? '#/vote' : '#/results'}"><span>驟死賽進行中：${S.final.runoff.ids.map((id) => q(workTitle(id))).join(' vs ')}</span><span>${S.me && !S.me.pending ? '前往投票 ›' : '看驟死賽 ›'}</span></a>`;
@@ -283,6 +285,8 @@ function pageHome() {
     reading: '細讀每一行，<br>再決定分數',
     final: '點數已在手上，<br>請慎重落筆',
     final_result: '開票！<br>複審排名揭曉',
+    popular: '前三名之外，<br>你最愛哪一首？',
+    claim: '這首詩，<br>是誰寫的？',
   }[S.phase];
   main.innerHTML = `<div class="stack">
     ${phaseBanner()}
@@ -299,7 +303,7 @@ function pageHome() {
       <div class="kpi"><p class="k">評審人數</p><p class="v">${voters}</p><p class="s">全體現任社員或受邀嘉賓</p></div>
       <div class="kpi"><p class="k">敗部復活已投</p><p class="v">${S.revival.ballots}</p><p class="s">與會 ${S.revival.attendees} 人・需 ${S.revival.need} 票復活</p></div>
       <div class="kpi"><p class="k">複審作品</p><p class="v">${fw.length}<small> 部</small></p><p class="s">${fw.some((w) => w.revived) ? `含復活 ${fw.filter((w) => w.revived).length} 部・` : ''}最高 ${fw.length} 分、最低 1 分</p></div>
-      <div class="kpi"><p class="k">複審已投</p><p class="v">${S.final.ballots}<small> / ${voters}</small></p><p class="s">${S.phase === 'final' ? '投票進行中' : S.phase === 'final_result' ? '已截止開票' : '尚未開始'}</p></div>
+      <div class="kpi"><p class="k">複審已投</p><p class="v">${S.final.ballots}<small> / ${voters}</small></p><p class="s">${S.phase === 'final' ? '投票進行中' : phaseIndex() >= phaseIndex('final_result') ? '已截止開票' : '尚未開始'}</p></div>
     </section>
 
     <section class="grid g-2">
@@ -384,7 +388,9 @@ function pageGuide() {
         ${step(4, '公布敗部復活結果', '切到「敗部復活結果公布」，按「揭曉下一部」（或鍵盤 → 、空白鍵）一部一部公布；按錯可以按「收回上一個」（或 ←）。')}
         ${step(5, '閱讀作品', '敗部復活揭曉完後切到「閱讀作品」，評審手機會開放複審作品全文，這段時間也可以加入新評審。主持人自己要投票的話，在後台「主持人也要投票」加入即可。要把作品投到大螢幕上一起讀：先在後台「大螢幕投放文本」設定投影密碼，投影電腦打開網址後面加 #/screen（頁尾「投影模式」）輸入投影密碼，再用手機後台選作品、翻頁、調字級。投影電腦沒有後台權限。')}
         ${step(6, '複審投票與開票', '切到「複審投票中」讓評審給分，全員投完後切到「複審開票」，每按一次「開下一部」就開出一部作品，大螢幕每 1.5 秒加上一位評審的分數，排名即時換位；最後有同分就進行驟死賽。')}
-        ${step(7, '活動結束', '開完票可以在開票頁「下載結果公告圖」，也可以在後台「匯出 CSV」保存完整選票。')}
+        ${step(7, '人氣遺珠獎', '名次確定後切到「人氣遺珠獎」，評審在前三名以外的作品中投一票給最喜歡的詩。這時還不知道作者是誰，請提醒大家不要投自己的作品。全員投完後在後台按「截止並公布」。')}
+        ${step(8, '作者認領', '切到「作者認領」，從最後一名往第一名一部一部進行：在後台選作品 → 評審在手機指認作者（不能指自己）→「截止指認並公布」讓大家看票數 →「開放作者認領」，作者在手機按「這是我的作品」→ 主持人確認揭曉。全部揭曉後自動公布慧眼獎（猜中最多）和偽裝獎（最少人猜中的作者）。')}
+        ${step(9, '活動結束', '開完票可以在開票頁「下載結果公告圖」，也可以在後台「匯出 CSV」保存完整選票。')}
       </ol>
       <div class="panel-body g-tip"><b>出狀況時：</b>每次換階段、清除資料前都會自動備份，後台「自動備份」可以一鍵還原。所有主持人操作都會記錄在「最新動態」。</div>
     </section>
@@ -395,6 +401,8 @@ function pageGuide() {
         <li><b>敗部復活：</b>得票達與會者二分之一以上（含本數）即復活，例如 10 人需 5 票。主持人可改成「超過二分之一」。與會人數預設為實際投票人數。</li>
         <li><b>複審：</b>加總所有評審的分數，依總分排序。</li>
         <li><b>同分：</b>總分相同的作品拿出來進行驟死賽。每位評審在同分作品中選一部，得票多的名次在前；同票就再比一輪，直到分出高下。</li>
+        <li><b>人氣遺珠獎：</b>前三名以外的作品，每位評審投一票，得票最多者得獎；同票並列。</li>
+        <li><b>作者認領：</b>慧眼獎頒給猜中最多作者的評審；偽裝獎頒給被猜中比例最低的作者（只算有人指認的作品，作者未到場的不列入）。</li>
       </ol></div>
     </section>
 
@@ -741,6 +749,8 @@ function pageVote() {
   else if (S.phase === 'revival_result') body = emptyBox('敗部復活投票已截止', '結果已公布，請等待主持人開放複審投票。', '<a class="btn btn-ghost" href="#/results">看敗部復活結果</a>');
   else if (S.phase === 'reading') body = emptyBox('現在是閱讀作品時間', '複審投票開始前，請先好好讀完每一部複審作品。主持人開放複審投票後，選票會自動出現在這裡。', '<a class="btn btn-gold" href="#/read">開始閱讀作品</a>');
   else if (S.phase === 'final') body = finalBallot();
+  else if (S.phase === 'popular') body = popularBallot();
+  else if (S.phase === 'claim') body = claimBallot();
   else if (S.final.runoff) body = runoffBallot();
   else body = emptyBox('複審投票已截止', '開票中！', '<a class="btn btn-gold" href="#/results">進入開票</a>');
   main.innerHTML = `<div class="stack">
@@ -753,6 +763,8 @@ function pageVote() {
   </div>`;
   bindVote();
   bindRunoff();
+  bindPopular();
+  bindClaim();
 }
 
 function emptyBox(title, text, action = '') {
@@ -763,6 +775,8 @@ const JOIN_CLOSED = {
   revival: ['敗部復活投票進行中，暫停加入', '投票開放後就不能加入。敗部復活結果公布後、複審投票開始前會重新開放加入，屆時可以參加複審。'],
   final: ['複審投票進行中，已停止加入', '投票開放後就不能再加入評審。'],
   final_result: ['投票已經結束', '可以到「開票結果」看開票。'],
+  popular: ['投票已經結束', '可以到「開票結果」看結果。'],
+  claim: ['投票已經結束', '可以到「開票結果」看作者認領。'],
 };
 
 function voteJoin() {
@@ -1006,6 +1020,8 @@ function pageResults() {
       <p class="lead">敗部復活由主持人逐部揭曉；複審由主持人一次開一部作品，逐一加上每位評審的分數，排名即時變動。</p></div>
     </section>
     ${votingProgress()}
+    ${S.phase === 'claim' ? claimHtml() : ''}
+    ${phaseIndex() >= phaseIndex('popular') ? popularHtml() : ''}
     ${revivalFirst ? revivalResultHtml() + finalHtml : runoffHtml() + finalHtml + revivalResultHtml()}
   </div>`;
 
@@ -1113,6 +1129,160 @@ function votingProgress() {
 
 // ---------- 驟死賽 ----------
 function workTitle(id) { return S.final.works.find((w) => w.id === id)?.title ?? id; }
+// ---------- 人氣遺珠獎 ----------
+function popularBallot() {
+  const p = S.popular;
+  if (!p) return '';
+  if (p.status === 'closed') return emptyBox('人氣遺珠獎已截止', '結果已經公布在大螢幕上。', '<a class="btn btn-gold" href="#/results">看結果</a>');
+  const pick = draft.popular ?? p.mine;
+  return `<section class="panel runoff">
+    <div class="panel-head"><h2 class="panel-title gold">人氣遺珠獎</h2><span class="hint">前三名不列入，選一首你最喜歡的詩</span></div>
+    <div class="panel-body">
+      <div class="ro-pick" role="radiogroup" aria-label="人氣遺珠獎選票">${p.eligible.map((w) => {
+        const own = p.own.includes(w.id);
+        return `<button type="button" role="radio" data-pop="${w.id}" aria-checked="${pick === w.id}" ${own ? 'disabled title="不能投給自己的作品"' : ''}><span class="box" aria-hidden="true">${pick === w.id ? '✓' : ''}</span><span class="t">${q(w.title)}${own ? ' <span class="chip chip-dim">你的作品</span>' : ''}</span><a class="read-link" href="#/read/${encodeURIComponent(w.id)}">全文</a></button>`;
+      }).join('')}</div>
+      <div class="row" style="margin-top:16px;justify-content:space-between"><span class="muted small">${p.mine ? `你已投給 ${q(workTitle(p.mine))}，主持人截止前可以修改。` : '每人一票，請不要投給自己的作品。'}</span>
+      <button class="btn btn-gold" id="submitPopular" ${pick && pick !== p.mine ? '' : 'disabled'}>${p.mine ? '修改選票' : '送出選票'}</button></div>
+    </div>
+  </section>`;
+}
+function bindPopular() {
+  if (S.phase !== 'popular' || !S.popular) return;
+  main.querySelectorAll('[data-pop]').forEach((b) => b.addEventListener('click', (e) => {
+    if (e.target.closest('a') || b.disabled) return;
+    draft.popular = b.dataset.pop; lastSig = ''; render(true);
+  }));
+  main.querySelector('#submitPopular')?.addEventListener('click', async (e) => {
+    const pick = draft.popular;
+    if (!pick) return;
+    if (!(await confirmDialog({ title: '確認人氣遺珠獎選票', body: `你要投給 ${q(workTitle(pick))} 嗎？主持人截止前都可以修改。`, ok: '確認送出' }))) return;
+    e.target.disabled = true;
+    try {
+      S = await api('/api/popular', { method: 'POST', body: { pick } });
+      draft.popular = null; lastSig = ''; render(true); toast('已送出人氣遺珠獎選票');
+    } catch (err) { toast(err.message, true); e.target.disabled = false; }
+  });
+}
+function popularHtml() {
+  const p = S.popular;
+  if (!p) return '';
+  if (p.status !== 'closed') {
+    return `<section class="panel runoff"><div class="panel-head"><h2 class="panel-title gold">人氣遺珠獎</h2><span class="chip chip-red">投票中</span></div>
+      <div class="panel-body ro-open">
+        <p class="ro-kicker"><span class="dot pulse"></span>前三名以外的 ${p.eligible.length} 首詩，每位評審投一票</p>
+        <p class="ro-vs" style="font-size:clamp(18px,3vw,26px)">${p.eligible.map((w) => q(w.title)).join('　')}</p>
+        <p class="muted">已投 <b class="num" style="color:var(--text);font-size:20px">${p.ballots}</b> / ${p.eligibleVoters} 人</p>
+        ${p.voted ? `<div class="voters" style="margin-top:8px">${S.voters.map((v) => `<span class="voter ${p.voted.includes(v.name) ? 'voted' : 'not-voted'}">${p.voted.includes(v.name) ? '✓ ' : ''}${esc(v.name)}</span>`).join('')}</div>` : ''}
+      </div></section>`;
+  }
+  const rows = p.results ?? [];
+  const max = Math.max(1, ...rows.map((r) => r.votes));
+  const win = rows.filter((r) => r.winner);
+  return `<section class="panel runoff"><div class="panel-head"><h2 class="panel-title gold">人氣遺珠獎</h2><span class="chip chip-ok">揭曉</span></div>
+    <div class="panel-body ro-open">
+      ${win.length ? `<p class="ro-kicker">🏆 人氣遺珠獎${win.length > 1 ? `（${win.length} 首並列）` : ''}・${win[0].votes} 票</p><p class="ro-vs">${win.map((w) => q(w.title)).join('、')}</p>` : '<p class="muted">沒有人投票。</p>'}
+      <ul class="ro-bars">${rows.map((r) => `<li class="${r.winner ? 'win' : ''}"><span class="t">${q(r.title)}</span><span class="tr"><i style="width:${(r.votes / max) * 100}%"></i></span><b class="num">${r.votes}</b><span class="small muted">票</span></li>`).join('')}</ul>
+    </div></section>`;
+}
+
+// ---------- 作者認領 ----------
+const claimStageLabel = { guess: '指認中', shown: '指認結果', claim: '認領中', done: '作者揭曉' };
+function candName(id) { return S.claim?.candidates.find((c) => c.id === id)?.name ?? '（已離開）'; }
+function claimBallot() {
+  const c = S.claim;
+  const r = c?.current;
+  if (!r) return emptyBox('作者認領', '等主持人選出下一部作品。', '<a class="btn btn-ghost" href="#/results">看大螢幕</a>');
+  const me = S.me;
+  let body;
+  if (r.stage === 'guess') {
+    const pick = draft.claim?.work === r.id ? draft.claim.target : r.mine?.guess;
+    body = `<p class="muted">你覺得這首詩是誰寫的？作者本人也要指認一位別人，別露餡！主持人截止前都可以修改。</p>
+      <div class="ro-pick" role="radiogroup" aria-label="指認作者" style="margin-top:12px">${c.candidates.filter((x) => x.id !== me.id).map((x) => `<button type="button" role="radio" data-cg="${x.id}" aria-checked="${pick === x.id}"><span class="box" aria-hidden="true">${pick === x.id ? '✓' : ''}</span><span class="t">${esc(x.name)}</span></button>`).join('')}</div>
+      <div class="row" style="margin-top:16px;justify-content:space-between"><span class="muted small">${r.mine?.guess ? `你指認了 <b>${esc(candName(r.mine.guess))}</b>` : '還沒指認'}</span>
+      <button class="btn btn-gold" id="submitGuess" ${pick && pick !== r.mine?.guess ? '' : 'disabled'}>${r.mine?.guess ? '修改指認' : '送出指認'}</button></div>`;
+  } else if (r.stage === 'shown') {
+    body = `<p>指認已截止，看大螢幕上的票數，大家可以開始辯論了！</p><p class="muted small" style="margin-top:6px">${r.mine?.guess ? `你指認了 <b>${esc(candName(r.mine.guess))}</b>。` : '你沒有指認。'}</p>`;
+  } else if (r.stage === 'claim') {
+    body = `<p>如果這首詩是你寫的，請按下面的按鈕認領。主持人確認後，大螢幕就會揭曉。</p>
+      <p style="margin-top:14px"><button class="btn ${r.mine?.claimed ? 'btn-ghost' : 'btn-gold'} big" id="claimMine" style="width:100%;min-height:56px;font-size:18px">${r.mine?.claimed ? '取消認領' : '這是我的作品'}</button></p>
+      ${r.mine?.claimed ? '<p class="small muted" style="margin-top:8px">已送出認領，等主持人確認。</p>' : ''}`;
+  } else {
+    const right = r.author && r.mine?.guess && candName(r.mine.guess) === r.author;
+    body = r.absent ? '<p>這部作品的作者沒有到場。</p>' : `<p class="ro-vs">作者是 ${esc(r.author)}！</p><p class="muted">${r.mine?.guess ? (right ? '你猜對了 🎯' : `你猜的是 ${esc(candName(r.mine.guess))}，沒猜中。`) : ''}</p>`;
+  }
+  return `<section class="panel runoff">
+    <div class="panel-head"><h2 class="panel-title gold">作者認領</h2><span class="hint">${claimStageLabel[r.stage]}・已揭曉 ${c.done} / ${c.total} 部</span></div>
+    <div class="panel-body"><p class="ro-vs">${q(r.title)} <a class="read-link" href="#/read/${encodeURIComponent(r.id)}">全文</a></p>${body}</div>
+  </section>`;
+}
+function bindClaim() {
+  const r = S.claim?.current;
+  if (S.phase !== 'claim' || !r) return;
+  main.querySelectorAll('[data-cg]').forEach((b) => b.addEventListener('click', () => {
+    draft.claim = { work: r.id, target: b.dataset.cg }; lastSig = ''; render(true);
+  }));
+  main.querySelector('#submitGuess')?.addEventListener('click', async (e) => {
+    const target = draft.claim?.work === r.id ? draft.claim.target : null;
+    if (!target) return;
+    e.target.disabled = true;
+    try {
+      S = await api('/api/claim/guess', { method: 'POST', body: { work: r.id, target } });
+      draft.claim = null; lastSig = ''; render(true); toast('已送出指認');
+    } catch (err) { toast(err.message, true); e.target.disabled = false; }
+  });
+  main.querySelector('#claimMine')?.addEventListener('click', async (e) => {
+    const cancel = Boolean(r.mine?.claimed);
+    if (!cancel && !(await confirmDialog({ title: '認領作品', body: `確定 ${q(r.title)} 是你寫的嗎？主持人確認後會在大螢幕揭曉。`, ok: '是我寫的' }))) return;
+    e.target.disabled = true;
+    try {
+      S = await api('/api/claim/mine', { method: 'POST', body: { work: r.id, cancel } });
+      lastSig = ''; render(true); toast(cancel ? '已取消認領' : '已送出認領，等主持人確認');
+    } catch (err) { toast(err.message, true); e.target.disabled = false; }
+  });
+}
+let claimSeen = '';
+function claimHtml() {
+  const c = S.claim;
+  if (!c) return '';
+  const r = c.current;
+  let cur;
+  if (!r) cur = '<div class="panel-body"><p class="muted">主持人正在準備下一部作品…</p></div>';
+  else {
+    const max = Math.max(1, ...(r.tally ?? []).map((x) => x.count));
+    const bars = r.tally ? `<ul class="ro-bars">${r.tally.map((x) => `<li class="${r.stage === 'done' && x.name === r.author ? 'win' : ''}"><span class="t">${esc(x.name)}</span><span class="tr"><i style="width:${(x.count / max) * 100}%"></i></span><b class="num">${x.count}</b><span class="small muted">票</span></li>`).join('')}</ul>` : '';
+    let main2 = '';
+    if (r.stage === 'guess') {
+      main2 = `<p class="muted">請評審在手機上指認：這首詩是誰寫的？已指認 <b class="num" style="color:var(--text);font-size:20px">${r.guessed}</b> / ${r.eligible} 人</p>
+        ${r.guessedNames ? `<div class="voters" style="margin-top:8px">${S.voters.map((v) => `<span class="voter ${r.guessedNames.includes(v.name) ? 'voted' : 'not-voted'}">${r.guessedNames.includes(v.name) ? '✓ ' : ''}${esc(v.name)}</span>`).join('')}</div>` : ''}`;
+    } else if (r.stage === 'shown') {
+      main2 = `<p class="muted">${r.guessed} 人指認</p>${bars}<p class="muted" style="margin-top:12px">被指認的人，有什麼話要說嗎？</p>`;
+    } else if (r.stage === 'claim') {
+      main2 = `<p class="ro-kicker"><span class="dot pulse"></span>請作者在手機上按「這是我的作品」</p>${bars}${r.claims ? '<p class="muted" style="margin-top:10px">已經有人認領了，等主持人確認…</p>' : ''}`;
+    } else {
+      main2 = r.absent ? `<p class="cl-reveal">作者未到場</p>${bars}`
+        : `<p class="cl-reveal">${esc(r.author)}</p>
+          <p class="muted">${r.correct?.length ? `🎯 猜中的人（${r.correct.length}）：${r.correct.map(esc).join('、')}` : '沒有人猜中！完美偽裝 🎭'}</p>${bars}`;
+    }
+    cur = `<div class="panel-body ro-open"><p class="ro-kicker"><span class="dot pulse"></span>${claimStageLabel[r.stage]}</p><p class="ro-vs">${q(r.title)}</p>${main2}</div>`;
+    const key = `${r.id}:${r.stage}`;
+    if (r.stage === 'done' && claimSeen && claimSeen !== key && !r.absent) { sfx.play('fanfare'); setTimeout(() => confetti(), 300); }
+    claimSeen = key;
+  }
+  const a = c.awards;
+  const awards = c.finished && a ? `<div class="panel-body ro-done"><div class="grid g-2">
+      <div><p class="ro-kicker">🔍 慧眼獎・猜中最多</p>${a.detective.length ? `<p class="ro-vs">${a.detective.filter((x) => x.hits === a.detective[0].hits).map((x) => esc(x.name)).join('、')}</p><p class="muted">猜中 ${a.detective[0].hits} / ${a.rounds} 部</p>` : '<p class="muted">沒有人猜中任何一部。</p>'}</div>
+      <div><p class="ro-kicker">🎭 偽裝獎・最少人猜中的作者</p>${a.disguise.length ? (() => { const best = a.disguise[0].right / a.disguise[0].total; const w = a.disguise.filter((x) => x.right / x.total === best); return `<p class="ro-vs">${w.map((x) => esc(x.name)).join('、')}</p><p class="muted">只有 ${w[0].right} / ${w[0].total} 人猜中</p>`; })() : '<p class="muted">—</p>'}</div>
+    </div></div>` : '';
+  return `<section class="panel runoff">
+    <div class="panel-head"><h2 class="panel-title gold">作者認領</h2><span class="hint">已揭曉 ${c.done} / ${c.total} 部</span></div>
+    ${cur}
+    ${awards}
+    <div class="panel-body ro-done"><ul class="cl-list">${c.list.map((w) => `<li class="${w.id === c.cur ? 'now' : ''}"><span class="t">${q(w.title)}</span><span>${w.stage === 'done' ? (w.absent ? '<span class="chip chip-dim">未到場</span>' : `<b>${esc(w.author)}</b>`) : w.stage ? `<span class="chip chip-red">${claimStageLabel[w.stage]}</span>` : '<span class="muted">？</span>'}</span></li>`).join('')}</ul></div>
+  </section>`;
+}
+
+
 function runoffHtml() {
   const f = S.final;
   if (S.phase !== 'final_result' || f.revealed < f.total || fx.cur) return '';
@@ -1367,6 +1537,8 @@ function pageAdmin() {
     ${approvalPanel(a)}
     ${revealPanel(a)}
     ${runoffAdminPanel(a)}
+    ${popularAdminPanel(a)}
+    ${claimAdminPanel(a)}
 
     <section class="panel">
       <div class="panel-head"><h2 class="panel-title red">階段控制</h2><span class="hint">切換後所有人的畫面會即時更新</span></div>
@@ -1446,6 +1618,75 @@ function pageAdmin() {
   bindAdmin();
 }
 
+// 人氣遺珠獎控制
+function popularAdminPanel(a) {
+  const p = a.popular;
+  if (a.phase !== 'popular' || !p) return '';
+  const open = p.status === 'open';
+  const votedSet = new Set(p.voted ?? []);
+  const left = a.voters.filter((v) => !votedSet.has(v.name));
+  const rows = p.results ?? [];
+  const max = Math.max(1, ...rows.map((r) => r.votes));
+  return `<section class="panel" style="border-color:rgba(230,184,76,.6)">
+    <div class="panel-head"><h2 class="panel-title gold">人氣遺珠獎</h2><span class="hint">前三名以外的作品，每位評審投一票給最喜歡的詩作</span></div>
+    <div class="panel-body">
+      <p>${open ? '<span class="chip chip-blue">投票中</span>' : '<span class="chip chip-gold">已公布</span>'}　已投 <b class="num" style="font-size:20px">${p.ballots}</b> / ${p.eligibleVoters} 人${open ? (left.length ? `　<span class="small" style="color:#FF8A96">還沒投：${left.map((v) => esc(v.name)).join('、')}</span>` : '　<span class="chip chip-ok">全員已投</span>') : ''}</p>
+      <p class="hint" style="margin-top:6px">可投 ${p.eligible.length} 部（前三名不列入）。${open ? '下面的即時票數只有你看得到，截止後才會公開。' : '結果已經公開在所有人的畫面上。'}這時還不知道作者是誰，請提醒大家不要投自己的作品。</p>
+      ${rows.length ? `<ul class="ro-bars" style="margin-top:12px">${rows.map((r) => `<li class="${!open && r.winner ? 'win' : ''}"><span class="t">${q(r.title)}</span><span class="tr"><i style="width:${(r.votes / max) * 100}%"></i></span><b class="num">${r.votes}</b><span class="small muted">票</span></li>`).join('')}</ul>` : ''}
+      <div class="row" style="margin-top:12px">${open
+        ? '<button class="btn btn-danger" data-pop-act="close">截止並公布</button>'
+        : '<button class="btn btn-ghost btn-sm" data-pop-act="reopen">重新開放投票</button>'}</div>
+    </div>
+  </section>`;
+}
+
+// 作者認領控制：逐部「指認 → 公布指認 → 認領 → 揭曉」
+function claimAdminPanel(a) {
+  const c = a.claim;
+  if (a.phase !== 'claim' || !c) return '';
+  const r = c.current;
+  const stageChip = (s) => ({ guess: '<span class="chip chip-blue">指認中</span>', shown: '<span class="chip chip-gold">已公布指認</span>', claim: '<span class="chip chip-red">認領中</span>', done: '<span class="chip chip-ok">已揭曉</span>' }[s] ?? '<span class="chip chip-dim">未開始</span>');
+  const busy = r && r.stage !== 'done';
+  const pick = `<div class="scr-pick" role="group" aria-label="選擇要認領的作品">${c.list.map((w, i) => `<button data-cl-open="${w.id}" aria-pressed="${c.cur === w.id}"><span class="small muted">${c.list.length - i}.</span> ${q(w.title)} ${w.stage === 'done' ? `<span class="chip chip-ok">${w.absent ? '未到場' : esc(w.author)}</span>` : w.stage ? '<span class="chip chip-blue">進行中</span>' : ''}</button>`).join('')}</div>`;
+  let body = '';
+  if (r) {
+    const max = Math.max(1, ...(r.tally ?? []).map((x) => x.count));
+    const bars = r.tally?.length ? `<ul class="ro-bars" style="margin-top:10px">${r.tally.map((x) => `<li class="${r.stage === 'done' && x.name === r.author ? 'win' : ''}"><span class="t">${esc(x.name)}</span><span class="tr"><i style="width:${(x.count / max) * 100}%"></i></span><b class="num">${x.count}</b><span class="small muted">票</span></li>`).join('')}</ul>` : '<p class="hint" style="margin-top:8px">還沒有人指認。</p>';
+    const guessedSet = new Set(r.guessedNames ?? []);
+    const left = a.voters.filter((v) => !guessedSet.has(v.name));
+    let ctl = '';
+    if (r.stage === 'guess') {
+      ctl = `<p style="margin-top:6px">已指認 <b class="num" style="font-size:20px">${r.guessed}</b> / ${r.eligible} 人${left.length ? `　<span class="small" style="color:#FF8A96">還沒指認：${left.map((v) => esc(v.name)).join('、')}</span>` : '　<span class="chip chip-ok">全員已指認</span>'}</p>
+        <p class="hint" style="margin-top:6px">下面的票數只有你看得到，截止後才會公開到大螢幕。作者本人也要指認別人（不能指自己），才不會露餡。</p>
+        ${bars}
+        <div class="row" style="margin-top:12px"><button class="btn btn-danger" data-cl-act="close_guess">截止指認並公布</button></div>`;
+    } else if (r.stage === 'shown') {
+      ctl = `${bars}<p class="hint" style="margin-top:8px">大家看完指認結果後，請作者準備出來認領。</p>
+        <div class="row" style="margin-top:12px"><button class="btn btn-ghost btn-sm" data-cl-act="undo">收回，繼續指認</button><button class="btn btn-gold" data-cl-act="open_claim">開放作者認領</button></div>`;
+    } else if (r.stage === 'claim') {
+      const claimed = new Set(r.claims.map((x) => x.id));
+      ctl = `<p style="margin-top:6px">按了「這是我的作品」：${r.claims.length ? r.claims.map((x) => `<b>${esc(x.name)}</b>`).join('、') : '<span class="muted">還沒有人</span>'}</p>
+        <p class="hint" style="margin-top:6px">確認作者本人後按下面的名字揭曉。作者沒用手機按也沒關係，可以從選單直接選。</p>
+        <div class="row" style="margin-top:12px">${r.claims.map((x) => `<button class="btn btn-gold" data-cl-author="${x.id}" data-name="${esc(x.name)}">揭曉：${esc(x.name)}</button>`).join('')}</div>
+        <div class="row" style="margin-top:10px"><select class="field" id="clPick" aria-label="選擇作者" style="max-width:220px"><option value="">從名單選作者…</option>${c.candidates.filter((x) => !claimed.has(x.id)).map((x) => `<option value="${x.id}">${esc(x.name)}</option>`).join('')}</select><button class="btn btn-ghost btn-sm" id="clPickGo">揭曉選中的人</button></div>
+        <div class="row" style="margin-top:10px"><button class="btn btn-ghost btn-sm" data-cl-act="undo">收回，回到指認結果</button><button class="btn btn-ghost btn-sm" data-cl-author="absent" data-name="作者未到場">作者未到場</button></div>`;
+    } else {
+      const next = c.list.find((w) => w.stage !== 'done');
+      ctl = `<p style="margin-top:6px">${r.absent ? '作者未到場' : `作者是 <b>${esc(r.author)}</b>，${r.correct?.length ?? 0} 人猜中${r.correct?.length ? `：${r.correct.map(esc).join('、')}` : ''}`}</p>
+        <div class="row" style="margin-top:12px"><button class="btn btn-ghost btn-sm" data-cl-act="undo">收回揭曉</button>${next ? `<button class="btn btn-primary" data-cl-open="${next.id}">下一部：${q(next.title)}</button>` : '<span class="chip chip-ok">全部揭曉完畢，慧眼獎與偽裝獎已公布</span>'}</div>`;
+    }
+    body = `<div class="panel-body" style="border-top:1px solid var(--line)">
+      <p><b>${q(r.title)}</b>　${stageChip(r.stage)}</p>${ctl}
+      <div class="row" style="margin-top:10px"><button class="btn btn-ghost btn-sm" data-cl-restart="${r.id}">重來這部</button></div>
+    </div>`;
+  }
+  return `<section class="panel" style="border-color:rgba(230,184,76,.6)">
+    <div class="panel-head"><h2 class="panel-title gold">作者認領</h2><span class="hint">已揭曉 ${c.done} / ${c.total} 部，從最後一名往第一名</span></div>
+    <div class="panel-body">${busy ? '<p class="hint" style="margin-bottom:8px">這一部完成（或收回到還沒人指認）之前，不能換下一部。</p>' : '<p class="hint" style="margin-bottom:8px">選一部開始：評審手機會出現指認畫面。</p>'}${pick}</div>
+    ${body}
+  </section>`;
+}
+
 // 驟死賽控制：全部作品開完後，同分的作品可以拿出來讓評審再投一次
 function runoffAdminPanel(a) {
   const f = a.final;
@@ -1487,7 +1728,7 @@ function hostExtrasPanel(a) {
         ? `<p>你在這台裝置的評審身分是 <b>${esc(me.name)}</b>　<span class="chip ${me.revival ? 'chip-gold' : 'chip-dim'}">復活${me.revival ? '已投' : '未投'}</span> <span class="chip ${me.final ? 'chip-blue' : 'chip-dim'}">複審${me.final ? '已投' : '未投'}</span></p>
            <p class="row" style="margin-top:12px"><a class="btn btn-gold" href="#/vote">前往投票</a><a class="btn btn-ghost" href="#/read">閱讀作品</a></p>
            <p class="hint" style="margin-top:8px">跟其他評審一樣，在「我要投票」投票，計入與會人數。</p>`
-        : a.phase === 'final_result'
+        : phaseIndex(a.phase) >= phaseIndex('final_result')
           ? '<p class="hint">投票已經結束。</p>'
           : `<form id="selfJoin" class="row" novalidate><input class="field" id="selfName" maxlength="20" value="主持人" aria-label="你的評審名字" style="max-width:200px" /><button class="btn btn-primary" type="submit">我也要投票</button></form>
              <p class="hint" style="margin-top:8px">加入後這台裝置就是你的選票，到「我要投票」投票即可。開票明細會顯示這個名字。</p>`}</div>
@@ -1661,6 +1902,30 @@ function bindAdmin() {
     const text = { close: ['截止並公布', '要截止這一輪驟死賽並公布票數嗎？'], cancel: ['取消這一輪', '要取消這一輪驟死賽嗎？已投的驟死賽票會作廢。'], undo: ['收回結果', '要收回上一輪驟死賽的結果嗎？名次會回到同分狀態。'] }[action];
     if (await confirmDialog({ title: text[0], body: text[1], ok: text[0], danger: action !== 'close' })) adminCall('/api/admin/runoff', { action }, action === 'close' ? '已公布驟死賽結果' : '已完成');
   }));
+  main.querySelectorAll('[data-pop-act]').forEach((b) => b.addEventListener('click', async () => {
+    const action = b.dataset.popAct;
+    const text = action === 'close' ? ['截止並公布', '要截止人氣遺珠獎投票，並把結果公布到所有人的畫面嗎？'] : ['重新開放', '要重新開放人氣遺珠獎投票嗎？已公布的結果會先收起來。'];
+    if (await confirmDialog({ title: text[0], body: text[1], ok: text[0], danger: action === 'reopen' })) adminCall('/api/admin/popular', { action }, action === 'close' ? '已公布人氣遺珠獎' : '已重新開放');
+  }));
+  main.querySelectorAll('[data-cl-open]').forEach((b) => b.addEventListener('click', () => adminCall('/api/admin/claim', { action: 'open', work: b.dataset.clOpen })));
+  main.querySelectorAll('[data-cl-act]').forEach((b) => b.addEventListener('click', async () => {
+    const action = b.dataset.clAct;
+    if (action === 'undo' && !(await confirmDialog({ title: '收回上一步', body: '要把這一部退回上一步嗎？已送出的指認會保留。', ok: '收回' }))) return;
+    adminCall('/api/admin/claim', { action }, { close_guess: '已公布指認結果', open_claim: '已開放認領', undo: '已收回' }[action]);
+  }));
+  const clReveal = async (author, name) => {
+    const body = author === 'absent' ? '要標記這部的作者未到場嗎？' : `要揭曉作者是「${esc(name)}」嗎？所有人的畫面會同時公布。`;
+    if (await confirmDialog({ title: '揭曉作者', body, ok: '揭曉' })) adminCall('/api/admin/claim', { action: 'confirm', author }, '已揭曉');
+  };
+  main.querySelectorAll('[data-cl-author]').forEach((b) => b.addEventListener('click', () => clReveal(b.dataset.clAuthor, b.dataset.name)));
+  main.querySelector('#clPickGo')?.addEventListener('click', () => {
+    const sel = main.querySelector('#clPick');
+    if (!sel.value) return toast('請先從名單選一位', true);
+    clReveal(sel.value, sel.selectedOptions[0].textContent);
+  });
+  main.querySelectorAll('[data-cl-restart]').forEach((b) => b.addEventListener('click', async () => {
+    if (await confirmDialog({ title: '重來這部', body: '這部的指認、認領和揭曉結果會全部清除，要重來嗎？', ok: '重來', danger: true })) adminCall('/api/admin/claim', { action: 'restart', work: b.dataset.clRestart }, '已清除，可以重新開始');
+  }));
   main.querySelector('#selfJoin')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     const btn = e.target.querySelector('button');
@@ -1711,7 +1976,7 @@ function bindAdmin() {
     const label = A.phases.find((x) => x.id === p).label;
     const backwards = A.phases.findIndex((x) => x.id === p) < A.phases.findIndex((x) => x.id === A.phase);
     const warn = backwards && A.final.ballots && ['waiting', 'revival'].includes(p) ? `<br><br><b style="color:#FF8A96">復活名單會重新計算，已投的 ${A.final.ballots} 張複審選票將被清除。</b>` : '';
-    const extra = p === 'revival_result' ? '<br><br>敗部復活將截止，達門檻的作品會加入複審名單。' : p === 'reading' ? '<br><br>評審的手機會開放閱讀所有複審作品全文（含復活作品），這段時間也開放新評審加入。' : p === 'final_result' ? '<br><br>複審將截止，所有人的畫面會開始開票。' : '';
+    const extra = p === 'revival_result' ? '<br><br>敗部復活將截止，達門檻的作品會加入複審名單。' : p === 'reading' ? '<br><br>評審的手機會開放閱讀所有複審作品全文（含復活作品），這段時間也開放新評審加入。' : p === 'final_result' ? '<br><br>複審將截止，所有人的畫面會開始開票。' : p === 'popular' ? '<br><br>評審的手機會出現人氣遺珠獎選票（前三名不列入）。' : p === 'claim' ? '<br><br>開始作者認領，從最後一名往第一名逐部指認與揭曉作者。' : '';
     if (await confirmDialog({ title: '切換階段', body: `要切換到「${esc(label)}」嗎？${extra}${warn}`, ok: `切換到${label}`, danger: Boolean(warn) })) {
       adminCall('/api/admin/phase', { phase: p }, `已切換到「${label}」`);
     }
