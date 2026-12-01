@@ -672,6 +672,11 @@ test('人氣遺珠獎：排除前三名、截止前不公開、截止後不能�
   assert.deepEqual(pub.popular.results.filter((r) => r.winner).map((r) => r.id).sort(), ['f5', 'f6'], '同票並列');
   assert.equal((await call('/api/popular', { body: { pick: 'f4' }, voter: t.甲 })).status, 409, '截止後不能投');
   assert.match(pub.log[0].message, /人氣遺珠獎揭曉/);
+  // 公布後移除評審：他的票仍然算數，結果不變
+  const before = pub.popular.results.map((r) => [r.id, r.votes]);
+  const who = (await adminState()).voters.find((v) => v.name === '甲').id;
+  assert.equal((await A('/api/admin/voter/delete', { id: who })).status, 200);
+  assert.deepEqual((await call('/api/state')).data.popular.results.map((r) => [r.id, r.votes]), before);
 });
 
 test('作者認領：不能指認自己、指認截止前不公開、逐步揭曉與獎項、防亂按', async () => {
@@ -698,6 +703,9 @@ test('作者認領：不能指認自己、指認截止前不公開、逐步揭�
   const G = (n, target, work = 'f6') => call('/api/claim/guess', { body: { work, target: ids[target] }, voter: toks[n] });
   assert.equal((await G('甲', '甲')).status, 400, '不能指認自己');
   assert.equal((await call('/api/claim/guess', { body: { work: 'f6', target: 'nobody' }, voter: toks.甲 })).status, 400);
+  for (const target of ['__proto__', 'constructor', 'toString', 'hasOwnProperty']) {
+    assert.equal((await call('/api/claim/guess', { body: { work: 'f6', target }, voter: toks.甲 })).status, 400, target);
+  }
   assert.equal((await G('甲', '乙', 'f5')).status, 409, '不是目前這部');
   assert.equal((await call('/api/claim/guess', { body: { work: 'f6', target: ids.乙 } })).status, 401);
   for (const [n, x] of [['甲', '乙'], ['乙', '丙'], ['丙', '乙'], ['丁', '乙']]) assert.equal((await G(n, x)).status, 200);
@@ -717,6 +725,7 @@ test('作者認領：不能指認自己、指認截止前不公開、逐步揭�
   assert.equal(pub.claim.current.claims, 1, '公開只看到人數');
   assert.equal(pub.claim.current.author, undefined);
   assert.equal((await A('/api/admin/claim', { action: 'confirm', author: 'bogus' })).status, 400);
+  assert.equal((await A('/api/admin/claim', { action: 'confirm', author: 'constructor' })).status, 400);
   await A('/api/admin/claim', { action: 'confirm', author: ids.乙 });
   pub = (await call('/api/state')).data;
   assert.equal(pub.claim.current.author, '乙');
@@ -747,9 +756,23 @@ test('作者認領：不能指認自己、指認截止前不公開、逐步揭�
   await phase('popular');
   assert.equal((await call('/api/popular', { body: { pick: 'f5' }, voter: toks.丙 })).status, 400);
   assert.equal((await call('/api/popular', { body: { pick: 'f4' }, voter: toks.丙 })).status, 200);
+  // CSV 匯出含人氣遺珠獎與作者認領
+  const csv = await (await fetch(`http://127.0.0.1:${port}/api/admin/export.csv`, { headers: { 'x-admin-token': ADMIN } })).text();
+  assert.match(csv, /人氣遺珠獎/);
+  assert.match(csv, /作者認領/);
+  assert.match(csv, /未到場/);
   // 移除評審：認領結果與名字不變
   await phase('claim');
   await A('/api/admin/voter/delete', { id: ids.乙 });
   pub = (await call('/api/state')).data;
   assert.equal(pub.claim.list.find((w) => w.id === 'f6').author, '乙');
+  await A('/api/admin/voter/delete', { id: ids.甲 });
+  pub = (await call('/api/state')).data;
+  assert.ok(pub.claim.awards.detective.some((x) => x.name === '甲'), '猜中的人離開後名字仍保留');
+  assert.ok(pub.claim.awards.detective.every((x) => x.name !== '（已離開）'));
+  // 清除複審選票時，人氣遺珠獎與作者認領一起清除
+  await A('/api/admin/reset', { scope: 'final' });
+  pub = (await call('/api/state', { voter: toks.丙 })).data;
+  assert.equal(pub.claim.done, 0);
+  assert.equal(pub.popular.ballots, 0);
 });

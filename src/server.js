@@ -185,14 +185,15 @@ function guessTally(r) {
 function claimAwards() {
   const done = Object.entries(state.claim.rounds).filter(([, r]) => r.stage === 'done' && r.author && r.author !== 'absent');
   const hits = {};
+  const names = {};
   const disguise = [];
   for (const [, r] of done) {
     const total = Object.keys(r.guesses).length;
     const right = Object.entries(r.guesses).filter(([, t]) => t === r.author).map(([g]) => g);
-    for (const g of right) hits[g] = (hits[g] ?? 0) + 1;
+    for (const g of right) { hits[g] = (hits[g] ?? 0) + 1; names[g] ??= r.names?.[g]; }
     if (total) disguise.push({ name: r.authorName, right: right.length, total });
   }
-  const detective = Object.entries(hits).map(([id, n]) => ({ name: voterName(id) ?? '（已離開）', hits: n }))
+  const detective = Object.entries(hits).map(([id, n]) => ({ name: voterName(id) ?? names[id] ?? '（已離開）', hits: n }))
     .sort((a, b) => b.hits - a.hits || a.name.localeCompare(b.name, 'zh-Hant'));
   disguise.sort((a, b) => a.right / a.total - b.right / b.total || a.name.localeCompare(b.name, 'zh-Hant'));
   return { detective, disguise, rounds: done.length };
@@ -221,7 +222,7 @@ function claimView(voterId, isAdmin) {
       author: r.stage === 'done' ? (r.author === 'absent' ? null : r.authorName) : undefined,
       absent: r.stage === 'done' && r.author === 'absent',
       correct: r.stage === 'done' && r.author !== 'absent'
-        ? Object.entries(r.guesses).filter(([, t]) => t === r.author).map(([g]) => voterName(g) ?? '（已離開）') : null,
+        ? Object.entries(r.guesses).filter(([, t]) => t === r.author).map(([g]) => voterName(g) ?? r.names?.[g] ?? '（已離開）') : null,
       mine: voterId ? { guess: r.guesses[voterId] ?? null, claimed: Boolean(r.claims[voterId]) } : null,
     };
   }
@@ -894,7 +895,7 @@ const routes = {
     const id = voterFrom(req) ?? notApproved(req) ?? fail(401, '請先輸入名字加入投票');
     const r = state.phase === 'claim' && state.claim.cur === work ? claimRound(work) : null;
     if (!r || r.stage !== 'guess') fail(409, '指認已經截止，這張票沒有被計入');
-    if (typeof target !== 'string' || !state.voters[target]) fail(400, '請選一位評審');
+    if (typeof target !== 'string' || !Object.hasOwn(state.voters, target)) fail(400, '請選一位評審');
     if (target === id) fail(400, '不能指認自己');
     const again = Object.hasOwn(r.guesses, id);
     r.guesses[id] = target;
@@ -939,11 +940,11 @@ const routes = {
       if (!r || r.stage !== 'claim') fail(409, '請先開放認領');
       if (author === 'absent') { r.author = 'absent'; r.authorName = null; }
       else {
-        if (typeof author !== 'string' || !state.voters[author]) fail(400, '請選擇作者');
+        if (typeof author !== 'string' || !Object.hasOwn(state.voters, author)) fail(400, '請選擇作者');
         r.author = author; r.authorName = state.voters[author].name;
       }
       // 名字快照：之後有人離開，揭曉結果也不變
-      r.names = Object.fromEntries(Object.values(r.guesses).map((t) => [t, voterName(t)]));
+      r.names = Object.fromEntries([...Object.keys(r.guesses), ...Object.values(r.guesses)].map((x) => [x, voterName(x)]));
       r.stage = 'done';
       r.doneAt = now();
       const right = r.author === 'absent' ? 0 : Object.values(r.guesses).filter((t) => t === r.author).length;
@@ -1039,7 +1040,7 @@ const routes = {
     else delete state.final.ballots[id];
     for (const r of state.final.runoffs) if (r.status === 'open') delete r.ballots[id];
     if (state.popular.status === 'open') delete state.popular.ballots[id];
-    else if (state.popular.ballots[id]) state.popular.ballots[id] = { ...state.popular.ballots[id], name: v.name };
+    else if (Object.hasOwn(state.popular.ballots, id)) state.popular.ballots[id] = { work: popPick(state.popular.ballots[id]), name: v.name };
     for (const r of Object.values(state.claim.rounds)) {
       if (r.stage === 'done') continue;
       delete r.guesses[id]; delete r.claims[id];
@@ -1059,12 +1060,15 @@ const routes = {
       state.final.runoffs = [];
       state.reveal.final = 0;
       state.popular = { status: 'open', ballots: {} };
+      state.claim = { cur: null, rounds: {} };
       await commit('主持人清除了複審選票');
     } else if (scope === 'revival') {
       state.revival.ballots = {};
       state.final.ballots = {};
       state.final.runoffs = [];
       state.reveal = { revival: 0, final: 0 };
+      state.popular = { status: 'open', ballots: {} };
+      state.claim = { cur: null, rounds: {} };
       await commit('主持人清除了敗部復活與複審選票');
     } else if (scope === 'all') {
       const keep = { title: state.title, works: state.works, version: state.version };
@@ -1098,6 +1102,23 @@ const routes = {
       for (const [vid, pick] of Object.entries(r.ballots)) lines.push([q(''), q(state.voters[vid]?.name ?? (state.final.ballots[vid]?.name ? `${state.final.ballots[vid].name}（已離開）` : vid)), ...r.ids.map((id) => (pick === id ? 1 : 0))].join(','));
       lines.push([q(''), q('得票'), ...r.ids.map((id) => v[id])].join(','));
     });
+    const pb = Object.entries(state.popular.ballots);
+    if (pb.length) {
+      const el = popularResults();
+      lines.push('');
+      lines.push([q('人氣遺珠獎'), q('評審'), ...el.map((w) => q(w.title))].join(','));
+      for (const [vid, b] of pb) lines.push([q(''), q(state.voters[vid]?.name ?? (b?.name ? `${b.name}（已離開）` : vid)), ...el.map((w) => (popPick(b) === w.id ? 1 : 0))].join(','));
+      lines.push([q(''), q('得票'), ...el.map((w) => w.votes)].join(','));
+    }
+    const cr = claimOrder().map((w) => [w, claimRound(w)]).filter(([, r]) => r?.stage === 'done');
+    if (cr.length) {
+      lines.push('');
+      lines.push(['作者認領', '作品', '作者', '猜中', '指認人數'].map(q).join(','));
+      for (const [w, r] of cr) {
+        const right = r.author === 'absent' ? [] : Object.entries(r.guesses).filter(([, t]) => t === r.author).map(([g]) => voterName(g) ?? r.names?.[g] ?? g);
+        lines.push([q(''), q(fw.find((x) => x.id === w)?.title ?? w), q(r.author === 'absent' ? '未到場' : r.authorName), q(right.join('、')), Object.keys(r.guesses).length].join(','));
+      }
+    }
     return { __raw: '﻿' + lines.join('\r\n'), type: 'text/csv; charset=utf-8', filename: 'literary-award-votes.csv' };
   },
 };
