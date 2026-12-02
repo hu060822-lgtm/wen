@@ -15,7 +15,10 @@ const store = {
 let S = null;            // 公開狀態
 let A = null;            // 管理員狀態
 let token = store.get(LS_VOTER);
-let adminKey = store.get(SS_ADMIN, sessionStorage);
+// 主持人手機關掉分頁或瀏覽器被系統回收後不用重新登入（憑證 12 小時後失效，按「登出後台」立即清除）
+let adminKey = store.get(SS_ADMIN) ?? store.get(SS_ADMIN, sessionStorage);
+store.set(SS_ADMIN, null, sessionStorage);
+if (adminKey) store.set(SS_ADMIN, adminKey);
 let screenKey = store.get(LS_SCREEN);
 let lastScreenId = null;
 let screenBack = null;  // 主持人登入憑證（有效 12 小時）
@@ -116,7 +119,7 @@ async function doRefresh() {
         const before = A?.pending?.length ?? 0;
         A = await api('/api/admin/state', { admin: true });
         if ((A.pending?.length ?? 0) > before) { toast(`有 ${A.pending.length} 筆加入申請等待核准`); sfx.play('ping'); }
-      } catch (e) { if (e.status === 401) { adminKey = null; A = null; store.set(SS_ADMIN, null, sessionStorage); toast('登入已過期，請重新輸入密碼', true); } }
+      } catch (e) { if (e.status === 401) { adminKey = null; A = null; store.set(SS_ADMIN, null); toast('登入已過期，請重新輸入密碼', true); } }
     }
     render();
   } catch (e) {
@@ -1852,7 +1855,7 @@ function adminLogin() {
     try {
       const r = await api('/api/admin/login', { method: 'POST', body: { password } });
       adminKey = r.token; A = r.state;
-      store.set(SS_ADMIN, adminKey, sessionStorage);
+      store.set(SS_ADMIN, adminKey);
       f.pw.blur(); lastSig = ''; render(true);
     } catch (err) { adminKey = null; if (err.status === 429) toast(err.message, true); const pw = f.pw; pw.value = ''; pw.classList.remove('bad'); void pw.offsetWidth; pw.classList.add('bad'); pw.focus(); }
   });
@@ -1969,7 +1972,7 @@ function bindAdmin() {
       setTimeout(() => URL.revokeObjectURL(url), 5000);
     } catch (err) { toast(err.message, true); } finally { e.target.disabled = false; }
   });
-  main.querySelector('#logout').addEventListener('click', () => { adminKey = null; A = null; store.set(SS_ADMIN, null, sessionStorage); lastSig = ''; render(true); });
+  main.querySelector('#logout').addEventListener('click', () => { adminKey = null; A = null; store.set(SS_ADMIN, null); lastSig = ''; render(true); });
   main.querySelectorAll('[data-phase]').forEach((b) => b.addEventListener('click', async () => {
     const p = b.dataset.phase;
     if (p === A.phase) return;

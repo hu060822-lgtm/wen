@@ -776,3 +776,18 @@ test('作者認領：不能指認自己、指認截止前不公開、逐步揭�
   assert.equal(pub.claim.done, 0);
   assert.equal(pub.popular.ballots, 0);
 });
+
+test('投影密碼猜錯很多次，不會連主持人後台都被鎖住', async () => {
+  await stop(); await start();
+  ADMIN = (await call('/api/admin/login', { body: { password: PASSWORD } })).data.token;
+  await A('/api/admin/screen-password', { password: 'projector1' });
+  let last;
+  for (let i = 0; i < 40; i++) {
+    last = await call('/api/screen/login', { body: { password: `wrong-${i}` }, headers: { 'x-forwarded-for': `10.0.${i}.1` } });
+  }
+  assert.equal(last.status, 429, '投影密碼一樣有暴力破解限制');
+  assert.equal((await call('/api/screen/login', { body: { password: 'projector1' } })).status, 429, '被鎖住期間正確密碼也不檢查');
+  const r = await call('/api/admin/login', { body: { password: PASSWORD } });
+  assert.equal(r.status, 200, '主持人仍然可以登入');
+  ADMIN = r.data.token;
+});

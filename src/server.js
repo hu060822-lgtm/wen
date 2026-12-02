@@ -32,6 +32,9 @@ const limits = {
   login: createRateLimiter({ limit: 10, windowMs: 10 * 60 * 1000 }),
   // 不分來源的總量上限：X-Forwarded-For 可以被偽造，換假 IP 也繞不過這一關（主持人已登入的憑證不受影響）
   loginAll: createRateLimiter({ limit: 30, windowMs: 10 * 60 * 1000 }),
+  // 投影密碼另外計次：投影電腦打錯密碼（或有人亂試投影密碼）不會連主持人都被鎖在後台外面
+  screen: createRateLimiter({ limit: 10, windowMs: 10 * 60 * 1000 }),
+  screenAll: createRateLimiter({ limit: 30, windowMs: 10 * 60 * 1000 }),
   join: createRateLimiter({ limit: 60, windowMs: 60 * 1000 }),
   vote: createRateLimiter({ limit: 300, windowMs: 60 * 1000 }),
 };
@@ -823,21 +826,21 @@ const routes = {
     return publicState(null, true);
   },
 
-  // 投影電腦登入：和主持人登入共用暴力破解限制
+  // 投影電腦登入：獨立的暴力破解限制
   'POST /api/screen/login': async (req) => {
     const ip = clientIp(req, TRUST_PROXY);
-    const locked = limits.login.blocked(ip) || limits.loginAll.blocked('all');
+    const locked = limits.screen.blocked(ip) || limits.screenAll.blocked('all');
     if (locked) fail(429, `密碼錯誤太多次，請 ${locked} 秒後再試`);
     const { password } = await readJson(req);
     const sa = state.screenAuth;
     const ok = sa && typeof password === 'string' && password.length <= 64
       && crypto.timingSafeEqual(Buffer.from(screenHash(sa.salt, password), 'hex'), Buffer.from(sa.hash, 'hex'));
     if (!ok) {
-      const wait = Math.max(limits.login.hit(ip), limits.loginAll.hit('all'));
+      const wait = Math.max(limits.screen.hit(ip), limits.screenAll.hit('all'));
       if (wait) fail(429, `密碼錯誤太多次，請 ${wait} 秒後再試`);
       fail(401, sa ? '投影密碼錯誤' : '主持人還沒有設定投影密碼');
     }
-    limits.login.clear(ip);
+    limits.screen.clear(ip);
     return { token: screenAuth().issue() };
   },
 
